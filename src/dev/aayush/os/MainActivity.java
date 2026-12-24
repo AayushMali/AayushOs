@@ -173,6 +173,9 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         BluetoothBridgeServer.getInstance(this).start();
+        if (OppoHubServer.isHubEnabled(this)) {
+            OppoHubServer.start(this);
+        }
 
         if (getIntent() != null && getIntent().getBooleanExtra("reconnect", false)) {
             MacCompanion.setManuallyDisconnected(this, false);

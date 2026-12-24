@@ -53,6 +53,7 @@ public final class BoatFlashDeckView implements BoatFlashManager.Listener {
         container.addView(buildConnectionCard(act));
         container.addView(buildQuickControlsCard(act));
         container.addView(buildWatchfaceStudioCard(act));
+        container.addView(buildOppoHubCard(act));
 
         mgr.setListener(this);
         return container;
@@ -304,6 +305,42 @@ public final class BoatFlashDeckView implements BoatFlashManager.Listener {
         card.addView(logConsoleText);
 
         refreshOptionPills();
+        return card;
+    }
+
+    private View buildOppoHubCard(final MainActivity act) {
+        LinearLayout card = Theme.createCard(act, false);
+        card.addView(Theme.createSectionLabel(act, "OPPO A53 / UNIFIED HUB RELAY (:8184)"));
+
+        TextView hubInfo = new TextView(act);
+        hubInfo.setTypeface(Theme.MONO);
+        hubInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hubInfo.setTextColor(Theme.TEXT_SECONDARY);
+        java.util.List<String> ips = OppoHubServer.getLocalIpv4Addresses();
+        String urlHint = ips.isEmpty() ? "Turn on Wi-Fi or Hotspot" : ("http://" + ips.get(0) + ":8184/");
+        hubInfo.setText("HUB URL: " + urlHint + "\nOpen on Windows, Mac, or Pixel for zero-install Clipboard & Hub Logs.");
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hLp.bottomMargin = Theme.dp(act, 10);
+        hubInfo.setLayoutParams(hLp);
+        card.addView(hubInfo);
+
+        LinearLayout toggle = Theme.createAppleToggleRow(
+                act,
+                "Run This Phone as Aayush Hub",
+                "Serves :8184 over Hotspot, Home/Office Wi-Fi, or Tailscale",
+                OppoHubServer.isHubEnabled(act),
+                checked -> {
+                    OppoHubServer.setHubEnabled(act, checked);
+                    java.util.List<String> curIps = OppoHubServer.getLocalIpv4Addresses();
+                    String curUrl = curIps.isEmpty() ? "localhost:8184" : ("http://" + curIps.get(0) + ":8184/");
+                    hubInfo.setText(checked
+                            ? ("HUB LIVE: " + curUrl + "\nLogs: " + String.join(" | ", OppoHubServer.getLogs()))
+                            : "HUB STOPPED. Toggle ON to host :8184 on this device.");
+                    Toast.makeText(act, checked ? "Hub started on :8184" : "Hub stopped", Toast.LENGTH_SHORT).show();
+                }
+        );
+        card.addView(toggle);
         return card;
     }
 
