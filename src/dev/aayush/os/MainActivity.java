@@ -45,9 +45,9 @@ public class MainActivity extends Activity {
     private final long[] tapTimestamps = new long[3];
     private int tapIndex = 0;
 
-    // 4 Navigation Tabs
-    private final TextView[] tabButtons = new TextView[4];
-    private final LinearLayout[] tabPages = new LinearLayout[4];
+    // 5 Navigation Tabs
+    private final TextView[] tabButtons = new TextView[5];
+    private final LinearLayout[] tabPages = new LinearLayout[5];
     private int activeTab = 0;
 
     // Tab 0: Live Telemetry & Now Bar UI references
@@ -79,6 +79,9 @@ public class MainActivity extends Activity {
     // Tab 3: MacBook Air M4 Cross-Device Intelligence & French Press Utility UI references
     private CrossDeviceDeckView crossDeviceDeck;
     private TextView frenchPressMainText;
+
+    // Tab 4: boAt Watch Flash ("FLASH") BLE Control & Watchface Studio
+    private BoatFlashDeckView boatFlashDeck;
 
     private final Runnable telemetryTick = new Runnable() {
         @Override
@@ -153,6 +156,13 @@ public class MainActivity extends Activity {
         tabPages[3].addView(crossDeviceDeck.buildAll(this));
         tabPages[3].addView(buildUtilityWidgetsCard());
 
+        // Page 4: boAt Watch Flash ("FLASH") BLE Control & Watchface Studio
+        boatFlashDeck = new BoatFlashDeckView();
+        tabPages[4] = new LinearLayout(this);
+        tabPages[4].setOrientation(LinearLayout.VERTICAL);
+        tabPages[4].setVisibility(View.GONE);
+        tabPages[4].addView(boatFlashDeck.buildAll(this));
+
         for (LinearLayout page : tabPages) {
             pagesContainer.addView(page);
         }
@@ -191,7 +201,8 @@ public class MainActivity extends Activity {
                 "🏠 HOME",
                 "🏎️ #81 F1 & MODES",
                 "🛠️ DEV & AI",
-                "💻 MAC M4 & WIDGETS"
+                "💻 MAC M4 & WIDGETS",
+                "⌚ FLASH WATCH"
         };
 
         for (int i = 0; i < labels.length; i++) {
@@ -525,6 +536,26 @@ public class MainActivity extends Activity {
                 && data.getData() != null
                 && crossDeviceDeck != null) {
             crossDeviceDeck.handlePickedFileResult(this, data.getData());
+        } else if (requestCode == BoatFlashDeckView.REQ_PICK_WATCH_IMAGE
+                && resultCode == Activity.RESULT_OK
+                && data != null
+                && data.getData() != null
+                && boatFlashDeck != null) {
+            boatFlashDeck.handlePickedImage(this, data.getData());
+        } else if (requestCode == BoatFlashDeckView.REQ_PICK_WATCH_BIN
+                && resultCode == Activity.RESULT_OK
+                && data != null
+                && data.getData() != null
+                && boatFlashDeck != null) {
+            boatFlashDeck.handlePickedBin(this, data.getData());
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == BoatFlashDeckView.REQ_BLE_PERMS && boatFlashDeck != null) {
+            boatFlashDeck.onPermissionsResult(this);
         }
     }
 

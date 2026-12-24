@@ -13,6 +13,8 @@ adb shell pm grant dev.aayush.os android.permission.WRITE_SECURE_SETTINGS 2>/dev
 adb shell pm grant dev.aayush.os android.permission.READ_LOGS 2>/dev/null || true
 adb shell pm grant dev.aayush.os android.permission.DUMP 2>/dev/null || true
 adb shell pm grant dev.aayush.os android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+adb shell pm grant dev.aayush.os android.permission.BLUETOOTH_SCAN 2>/dev/null || true
+adb shell pm grant dev.aayush.os android.permission.BLUETOOTH_CONNECT 2>/dev/null || true
 adb shell pm grant dev.aayush.os android.permission.READ_PHONE_STATE 2>/dev/null || true
 adb shell pm grant dev.aayush.os android.permission.CAMERA 2>/dev/null || true
 adb shell appops set dev.aayush.os SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
