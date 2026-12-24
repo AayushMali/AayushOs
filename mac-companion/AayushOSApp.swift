@@ -478,7 +478,13 @@ final class MacSystemController: ObservableObject {
             self.fileDropStatus = "Sending \(filename) to Pixel 7..."
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let out = self.shell(self.adbPath, ["push", url.path, "/sdcard/Download/AayushOS/\(filename)"])
+            let remotePath = "/sdcard/Download/AayushOS/\(filename)"
+            let out = self.shell(self.adbPath, ["push", url.path, remotePath])
+            if out.contains("pushed") || out.contains("1 file") {
+                _ = self.shell(self.adbPath, ["shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://\(remotePath)"])
+                let safeName = filename.replacingOccurrences(of: "\"", with: "'")
+                _ = self.shell(self.adbPath, ["shell", "cmd", "notification", "post", "-S", "bigtext", "-t", "Aayush OS // File Received", "aayush_drop", "Saved \(safeName) to Download/AayushOS/"])
+            }
             DispatchQueue.main.async {
                 if out.contains("pushed") || out.contains("1 file") {
                     self.fileDropStatus = "Sent \(filename) → Pixel Download/AayushOS/"

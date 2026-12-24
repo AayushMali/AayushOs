@@ -1,9 +1,13 @@
 package dev.aayush.os;
 
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.widget.Toast;
@@ -61,9 +65,13 @@ public class ShareToMacActivity extends Activity {
             final String err = lastErr;
             runOnUiThread(() -> {
                 if (sent == uris.size()) {
-                    Toast.makeText(this, "Sent " + sent + " file(s) to Mac PixelDrop!", Toast.LENGTH_LONG).show();
+                    String msg = "Sent " + sent + " file(s) to Mac PixelDrop";
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                    postTransferNotification("Aayush OS // Sent to Mac", msg);
                 } else {
-                    Toast.makeText(this, "Sent " + sent + "/" + uris.size() + " (" + err + ")", Toast.LENGTH_LONG).show();
+                    String msg = "Sent " + sent + "/" + uris.size() + " (" + err + ")";
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                    postTransferNotification("Aayush OS // Transfer Partial", msg);
                 }
             });
         }).start();
@@ -173,5 +181,26 @@ public class ShareToMacActivity extends Activity {
         } catch (Exception ignored) {
         }
         return name;
+    }
+
+    private void postTransferNotification(String title, String body) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String chId = "aayush_transfers";
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel ch = new NotificationChannel(chId, "Aayush OS File Transfers", NotificationManager.IMPORTANCE_DEFAULT);
+                nm.createNotificationChannel(ch);
+            }
+            Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
+                    ? new Notification.Builder(this, chId)
+                    : new Notification.Builder(this);
+            b.setSmallIcon(R.drawable.ic_aayush_os)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setAutoCancel(true);
+            nm.notify((int) (System.currentTimeMillis() & 0x7FFF), b.build());
+        } catch (Exception ignored) {
+        }
     }
 }
