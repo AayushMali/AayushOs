@@ -4,26 +4,37 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 // =============================================================================
-// AAYUSH OS V3 — NATIVE macOS DESKTOP APP (CARBON BLACK + MCLAREN #81 PAPAYA)
+// AAYUSH OS V3.2 — NATIVE macOS MISSION CONTROL (CARBON BLACK + #81 PAPAYA)
 // Zero-Network Bluetooth-First Ecosystem (MacBook Air M4 × Pixel 7 × boAt FLASH)
 // =============================================================================
 
 enum AayushTheme {
     static let obsidian = Color(red: 0.04, green: 0.04, blue: 0.04)
-    static let carbon   = Color(red: 0.08, green: 0.08, blue: 0.08)
-    static let elevated = Color(red: 0.12, green: 0.12, blue: 0.12)
+    static let sidebar  = Color(red: 0.06, green: 0.06, blue: 0.06)
+    static let carbon   = Color(red: 0.09, green: 0.09, blue: 0.09)
+    static let elevated = Color(red: 0.14, green: 0.14, blue: 0.14)
     static let border   = Color(red: 0.20, green: 0.20, blue: 0.20)
     static let papaya   = Color(red: 1.00, green: 0.50, blue: 0.00)
     static let green    = Color(red: 0.00, green: 0.90, blue: 0.46)
+    static let amber    = Color(red: 1.00, green: 0.77, blue: 0.00)
     static let red      = Color(red: 1.00, green: 0.32, blue: 0.32)
     static let textPri  = Color.white
-    static let textSec  = Color(white: 0.68)
+    static let textSec  = Color(white: 0.66)
+    static let textMut  = Color(white: 0.44)
 }
 
 enum AppTab: String, CaseIterable {
-    case home  = "🏠 HOME"
-    case watch = "⌚ FLASH WATCH"
-    case pixel = "📱 PIXEL 7 (BLUETOOTH)"
+    case home  = "Command Center"
+    case watch = "Watch Studio"
+    case pixel = "Pixel 7 BT"
+
+    var icon: String {
+        switch self {
+        case .home:  return "square.grid.2x2.fill"
+        case .watch: return "applewatch"
+        case .pixel: return "iphone"
+        }
+    }
 }
 
 // =============================================================================
@@ -32,16 +43,18 @@ enum AppTab: String, CaseIterable {
 
 final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelegate, IOBluetoothDeviceAsyncCallbacks {
     @Published var connected = false
-    @Published var statusText = "DISCONNECTED (BLUETOOTH)"
+    @Published var connecting = false
+    @Published var statusText = "DISCONNECTED"
     @Published var deviceName = "Pixel 7"
     @Published var pixelBattery = "--%"
     @Published var pixelTemp = "--°C"
     @Published var lastClipboard = ""
-    @Published var logs: [String] = ["Pair Pixel 7 in macOS Bluetooth Settings once, then tap CONNECT VIA BLUETOOTH."]
+    @Published var logs: [String] = ["Ready. Ensure Pixel 7 is paired in macOS Bluetooth & Aayush OS is open."]
 
     private var rfcommChannel: IOBluetoothRFCOMMChannel?
     private var targetDevice: IOBluetoothDevice?
     private var rxBuffer = Data()
+    private var timeoutWork: DispatchWorkItem?
     private let serviceUUID = IOBluetoothSDPUUID(data: Data([
         0x81, 0x81, 0xAA, 0x00, 0x50, 0x50, 0x40, 0x00,
         0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB
@@ -54,12 +67,21 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
         }
     }
 
-    func pairedDevicesSummary() -> [IOBluetoothDevice] {
-        (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
+    private func armTimeout(_ seconds: Double = 7.0, label: String) {
+        timeoutWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.connecting, !self.connected else { return }
+            self.connecting = false
+            self.statusText = "TIMED OUT"
+            self.addLog("\(label) timed out. Toggle Bluetooth or reopen Aayush OS on Pixel 7.")
+        }
+        timeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     func connectToPixel() {
-        let paired = pairedDevicesSummary()
+        guard !connecting else { return }
+        let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         let target = paired.first {
             let n = ($0.name ?? "").lowercased()
             return n.contains("pixel") || n.contains("panther") || n.contains("aayush")
@@ -67,8 +89,8 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
 
         guard let dev = target else {
             DispatchQueue.main.async {
-                self.statusText = "PIXEL 7 NOT PAIRED"
-                self.addLog("No paired Pixel found. Open macOS Bluetooth Settings & pair Pixel 7 first.")
+                self.statusText = "NOT PAIRED"
+                self.addLog("No paired Pixel found. Pair Pixel 7 in macOS Bluetooth Settings first.")
             }
             return
         }
@@ -76,14 +98,19 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
         self.targetDevice = dev
         DispatchQueue.main.async {
             self.deviceName = dev.name ?? "Pixel 7"
-            self.statusText = "QUERYING SDP OVER BT..."
-            self.addLog("Found paired device: \(self.deviceName) (\(dev.addressString ?? ""))")
+            self.connecting = true
+            self.statusText = "QUERYING LIVE SDP..."
+            self.addLog("Querying live AayushOS_BT service on \(self.deviceName)...")
         }
+        armTimeout(8.0, label: "Bluetooth SDP/RFCOMM")
 
-        let rc = dev.performSDPQuery(self)
+        // Filter specifically by our 128-bit UUID to bypass stale cached SDP records
+        let rc = dev.performSDPQuery(self, uuids: [serviceUUID])
         if rc != kIOReturnSuccess {
             DispatchQueue.main.async {
-                self.statusText = "SDP QUERY FAILED"
+                self.connecting = false
+                self.timeoutWork?.cancel()
+                self.statusText = "SDP ERROR (\(rc))"
                 self.addLog("performSDPQuery failed (code \(rc)).")
             }
         }
@@ -95,30 +122,38 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
     func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
         if status != kIOReturnSuccess {
             DispatchQueue.main.async {
+                self.connecting = false
+                self.timeoutWork?.cancel()
                 self.statusText = "SDP FAILED (\(status))"
-                self.addLog("SDP query failed (status \(status)). Ensure Bluetooth is on & Pixel unlocked.")
+                self.addLog("SDP query failed (\(status)). Unlock Pixel 7 & ensure Bluetooth is ON.")
             }
             return
         }
+
         let services = (device.services as? [IOBluetoothSDPServiceRecord]) ?? []
-        let match = services.first { rec in
+        // Take the LAST matching record in case an older cached entry precedes the fresh one
+        let match = services.last { rec in
             if let name = rec.getServiceName(), name == "AayushOS_BT" { return true }
             if rec.hasService(from: [self.serviceUUID]) { return true }
             return false
         } ?? device.getServiceRecord(for: self.serviceUUID)
 
         guard let record = match else {
-            let names = services.compactMap { $0.getServiceName() }.joined(separator: ", ")
             DispatchQueue.main.async {
-                self.statusText = "OPEN AAYUSH OS ON PIXEL"
-                self.addLog("AayushOS_BT not in SDP (\(services.count) services: \(names)).")
+                self.connecting = false
+                self.timeoutWork?.cancel()
+                self.statusText = "SERVICE NOT FOUND"
+                self.addLog("AayushOS_BT not found. Open Aayush OS on Pixel 7 & retry.")
             }
             return
         }
+
         var channelID: BluetoothRFCOMMChannelID = 0
         if record.getRFCOMMChannelID(&channelID) != kIOReturnSuccess {
             DispatchQueue.main.async {
-                self.statusText = "RFCOMM CHANNEL ERROR"
+                self.connecting = false
+                self.timeoutWork?.cancel()
+                self.statusText = "CHANNEL ERROR"
                 self.addLog("Could not read RFCOMM channel ID.")
             }
             return
@@ -129,41 +164,46 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
         if rc == kIOReturnSuccess {
             self.rfcommChannel = chan
             DispatchQueue.main.async {
-                self.statusText = "OPENING RFCOMM CH \(channelID)..."
-                self.addLog("Opening RFCOMM channel \(channelID) to \(self.deviceName)...")
+                self.statusText = "OPENING CH \(channelID)..."
+                self.addLog("Opening RFCOMM channel \(channelID)...")
             }
         } else {
             DispatchQueue.main.async {
-                self.connected = false
-                self.statusText = "BT CONNECT FAILED (\(rc))"
-                self.addLog("Failed to start RFCOMM open (code \(rc)).")
+                self.connecting = false
+                self.timeoutWork?.cancel()
+                self.statusText = "OPEN FAILED (\(rc))"
+                self.addLog("openRFCOMMChannelAsync failed (code \(rc)).")
             }
         }
     }
 
     func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
         DispatchQueue.main.async {
+            self.connecting = false
+            self.timeoutWork?.cancel()
             if error == kIOReturnSuccess, let c = rfcommChannel {
                 self.rfcommChannel = c
                 self.connected = true
-                self.statusText = "CONNECTED (BT RFCOMM)"
-                self.addLog("Connected directly to \(self.deviceName) over Bluetooth!")
+                self.statusText = "CONNECTED"
+                self.addLog("Connected to \(self.deviceName) via Bluetooth RFCOMM!")
                 self.sendCommand(["cmd": "STATUS"])
             } else {
                 self.connected = false
                 self.rfcommChannel = nil
-                self.statusText = "BT OPEN FAILED (\(error))"
-                self.addLog("RFCOMM open failed (status \(error)). Ensure Pixel 7 Bluetooth is ON.")
+                self.statusText = "FAILED (\(error))"
+                self.addLog("RFCOMM open failed (\(error)). Keep Pixel 7 awake & Aayush OS open.")
             }
         }
     }
 
     func disconnect() {
+        timeoutWork?.cancel()
         rfcommChannel?.close()
         rfcommChannel = nil
         DispatchQueue.main.async {
+            self.connecting = false
             self.connected = false
-            self.statusText = "DISCONNECTED (BLUETOOTH)"
+            self.statusText = "DISCONNECTED"
             self.addLog("Disconnected Bluetooth link.")
         }
     }
@@ -198,7 +238,6 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
         }
     }
 
-    // IOBluetoothRFCOMMChannelDelegate
     func rfcommChannelData(_ rfcommChannel: IOBluetoothRFCOMMChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int) {
         let chunk = Data(bytes: dataPointer, count: dataLength)
         rxBuffer.append(chunk)
@@ -213,7 +252,7 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
                         self.lastClipboard = txt
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(txt, forType: .string)
-                        self.addLog("Pulled Pixel clipboard to Mac (\(txt.count) chars).")
+                        self.addLog("Pulled Pixel clipboard (\(txt.count) chars).")
                     }
                     if let out = obj["output"] as? String {
                         self.addLog(out)
@@ -225,10 +264,11 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
 
     func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
         DispatchQueue.main.async {
+            self.connecting = false
             self.connected = false
             self.rfcommChannel = nil
-            self.statusText = "DISCONNECTED (BLUETOOTH)"
-            self.addLog("Bluetooth channel closed by Pixel 7.")
+            self.statusText = "DISCONNECTED"
+            self.addLog("Bluetooth channel closed.")
         }
     }
 }
@@ -239,14 +279,14 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
 
 final class WatchController: ObservableObject {
     @Published var busy = false
-    @Published var status = "IDLE"
+    @Published var status = "READY"
     @Published var progress: Int = 0
     @Published var battery: Int = -1
     @Published var firmware: String = "--"
     @Published var slot: Int = -1
     @Published var crc: String = "--"
     @Published var mtu: Int = 0
-    @Published var logs: [String] = ["Ready. Wake FLASH watch & ensure phone boAt app is closed."]
+    @Published var logs: [String] = ["Wake FLASH watch & ensure phone boAt app is removed before flashing."]
 
     @Published var clockPos: String = "lower"
     @Published var clockColor: String = "FFFFFF"
@@ -270,7 +310,7 @@ final class WatchController: ObservableObject {
     private func appendLog(_ line: String) {
         DispatchQueue.main.async {
             self.logs.append("› \(line)")
-            if self.logs.count > 12 { self.logs.removeFirst(self.logs.count - 12) }
+            if self.logs.count > 10 { self.logs.removeFirst(self.logs.count - 10) }
         }
     }
 
@@ -321,7 +361,7 @@ final class WatchController: ObservableObject {
                 DispatchQueue.main.async {
                     self.busy = false
                     if proc.terminationStatus == 0 {
-                        self.status = "READY"
+                        self.status = "CONNECTED"
                         self.appendLog("Completed: \(label)")
                     } else if self.status == label || self.status.hasPrefix("FLASHING") {
                         self.status = "ERROR"
@@ -331,7 +371,7 @@ final class WatchController: ObservableObject {
                 DispatchQueue.main.async {
                     self.busy = false
                     self.status = "ERROR"
-                    self.appendLog("Failed to run helper: \(error.localizedDescription)")
+                    self.appendLog("Failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -383,10 +423,11 @@ final class WatchController: ObservableObject {
 }
 
 final class MacSystemController: ObservableObject {
-    @Published var chipName = "Apple Silicon"
+    @Published var chipName = "Apple M4"
     @Published var osVersion = ""
     @Published var ramText = "--"
-    @Published var batteryText = "--"
+    @Published var batteryPct = "--%"
+    @Published var chargingState = "--"
     @Published var uptimeText = "--"
     @Published var darkMode = true
 
@@ -397,19 +438,29 @@ final class MacSystemController: ObservableObject {
     func refresh() {
         DispatchQueue.global(qos: .utility).async {
             let chip = self.shell("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"])
-            let memBytes = ProcessInfo.processInfo.physicalMemory
-            let memGb = Double(memBytes) / (1024.0 * 1024.0 * 1024.0)
+            let memGb = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
             let ver = ProcessInfo.processInfo.operatingSystemVersionString
-            let batt = self.shell("/usr/bin/pmset", ["-g", "batt"]).components(separatedBy: "\n").dropFirst().first ?? "--"
-            let up = self.shell("/usr/bin/uptime", [])
+            let battRaw = self.shell("/usr/bin/pmset", ["-g", "batt"])
+            let upRaw = self.shell("/usr/bin/uptime", [])
             let dark = self.shell("/usr/bin/defaults", ["read", "-g", "AppleInterfaceStyle"]).lowercased().contains("dark")
+
+            var pct = "--%"
+            if let r = battRaw.range(of: #"\d+%"#, options: .regularExpression) {
+                pct = String(battRaw[r])
+            }
+            let chg = battRaw.contains("AC Power") ? "AC POWER" : "BATTERY"
+            var upShort = upRaw
+            if let r = upRaw.range(of: #"up\s+[^,]+"#, options: .regularExpression) {
+                upShort = String(upRaw[r]).replacingOccurrences(of: "up ", with: "")
+            }
 
             DispatchQueue.main.async {
                 self.chipName = chip.isEmpty ? "Apple M4" : chip
-                self.ramText = String(format: "%.0f GB Unified", memGb)
+                self.ramText = String(format: "%.0f GB", memGb)
                 self.osVersion = ver
-                self.batteryText = batt.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.uptimeText = up.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.batteryPct = pct
+                self.chargingState = chg
+                self.uptimeText = upShort
                 self.darkMode = dark
             }
         }
@@ -421,13 +472,8 @@ final class MacSystemController: ObservableObject {
         refresh()
     }
 
-    func lockScreen() {
-        _ = shell("/usr/bin/pmset", ["displaysleepnow"])
-    }
-
-    func playChime() {
-        _ = shell("/usr/bin/afplay", ["/System/Library/Sounds/Glass.aiff"])
-    }
+    func lockScreen() { _ = shell("/usr/bin/pmset", ["displaysleepnow"]) }
+    func playChime() { _ = shell("/usr/bin/afplay", ["/System/Library/Sounds/Glass.aiff"]) }
 
     @discardableResult
     private func shell(_ exe: String, _ args: [String]) -> String {
@@ -448,6 +494,53 @@ final class MacSystemController: ObservableObject {
     }
 }
 
+// =============================================================================
+// REDESIGNED UI COMPONENTS
+// =============================================================================
+
+struct StatusBadge: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(text)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundColor(color)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.14))
+        .overlay(Capsule().stroke(color.opacity(0.35), lineWidth: 1))
+        .clipShape(Capsule())
+    }
+}
+
+struct StatTile: View {
+    let label: String
+    let value: String
+    var accent: Color = AayushTheme.textPri
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundColor(AayushTheme.textMut)
+            Text(value)
+                .font(.system(size: 16, weight: .bold, design: .monospaced))
+                .foregroundColor(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AayushTheme.elevated)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AayushTheme.border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 struct PillButton: View {
     let title: String
     var highlight: Bool = false
@@ -458,39 +551,42 @@ struct PillButton: View {
             Text(title)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundColor(highlight ? AayushTheme.obsidian : AayushTheme.textPri)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
                 .background(highlight ? AayushTheme.papaya : AayushTheme.elevated)
-                .overlay(
-                    Capsule().stroke(highlight ? AayushTheme.papaya : AayushTheme.border, lineWidth: 1)
-                )
+                .overlay(Capsule().stroke(highlight ? AayushTheme.papaya : AayushTheme.border, lineWidth: 1))
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)
     }
 }
 
-struct AayushCard<Content: View>: View {
+struct BentoCard<Content: View>: View {
     let title: String
+    var badge: StatusBadge? = nil
     var highlight: Bool = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .tracking(1.2)
-                .foregroundColor(AayushTheme.papaya)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .tracking(1.2)
+                    .foregroundColor(AayushTheme.papaya)
+                Spacer()
+                if let b = badge { b }
+            }
             content()
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(AayushTheme.carbon)
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(highlight ? AayushTheme.papaya : AayushTheme.border, lineWidth: highlight ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(highlight ? AayushTheme.papaya.opacity(0.85) : AayushTheme.border, lineWidth: highlight ? 1.5 : 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 }
 
@@ -501,133 +597,198 @@ struct ContentView: View {
     @State private var selectedTab: AppTab = .home
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AAYUSH OS V3 // BLUETOOTH-FIRST PRIVATE ECOSYSTEM")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .tracking(1.5)
-                        .foregroundColor(AayushTheme.papaya)
-                    Text("MacBook Air M4 × Pixel 7 × boAt Watch Flash")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(AayushTheme.textPri)
+        HStack(spacing: 0) {
+            // Left Sidebar
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("#81")
+                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                            .foregroundColor(AayushTheme.obsidian)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(AayushTheme.papaya)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        Text("AAYUSH OS")
+                            .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                            .foregroundColor(AayushTheme.textPri)
+                    }
+                    Text("macOS Edition • V3.2")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(AayushTheme.textMut)
                 }
-                Spacer()
-                Text("#81 PIASTRI")
-                    .font(.system(size: 12, weight: .heavy, design: .monospaced))
-                    .foregroundColor(AayushTheme.obsidian)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(AayushTheme.papaya)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-            .padding(18)
-            .background(AayushTheme.obsidian)
+                .padding(.bottom, 8)
 
-            HStack(spacing: 8) {
                 ForEach(AppTab.allCases, id: \.self) { tab in
-                    PillButton(title: tab.rawValue, highlight: selectedTab == tab) {
+                    Button {
                         selectedTab = tab
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(tab.rawValue)
+                                .font(.system(size: 13, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundColor(selectedTab == tab ? AayushTheme.obsidian : AayushTheme.textPri)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(selectedTab == tab ? AayushTheme.papaya : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                // Live Device Health Summary in Sidebar Footer
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("ECOSYSTEM LINKS")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(AayushTheme.textMut)
+                    HStack {
+                        Circle().fill(AayushTheme.green).frame(width: 7, height: 7)
+                        Text("Mac M4 • \(mac.batteryPct)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(AayushTheme.textSec)
+                    }
+                    HStack {
+                        Circle().fill(pixelBt.connected ? AayushTheme.green : AayushTheme.amber).frame(width: 7, height: 7)
+                        Text("Pixel 7 • \(pixelBt.connected ? "BT ON" : "IDLE")")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(AayushTheme.textSec)
+                    }
+                    HStack {
+                        Circle().fill(watch.busy ? AayushTheme.papaya : AayushTheme.green).frame(width: 7, height: 7)
+                        Text("FLASH • \(watch.battery >= 0 ? "\(watch.battery)%" : "BLE")")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(AayushTheme.textSec)
                     }
                 }
-                Spacer()
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AayushTheme.carbon)
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AayushTheme.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 12)
-            .background(AayushTheme.obsidian)
+            .padding(18)
+            .frame(width: 220)
+            .frame(maxHeight: .infinity)
+            .background(AayushTheme.sidebar)
 
             Divider().background(AayushTheme.border)
 
+            // Main Canvas
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text(selectedTab.rawValue.uppercased())
+                            .font(.system(size: 20, weight: .bold, design: .monospaced))
+                            .foregroundColor(AayushTheme.textPri)
+                        Spacer()
+                        StatusBadge(text: "BLUETOOTH PRIVATE", color: AayushTheme.papaya)
+                    }
+
                     switch selectedTab {
                     case .home:
-                        homeTabView
+                        homeBentoView
                     case .watch:
-                        watchTabView
+                        watchStudioView
                     case .pixel:
-                        pixelTabView
+                        pixelBtView
                     }
                 }
-                .padding(18)
+                .padding(22)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AayushTheme.obsidian)
         }
-        .frame(minWidth: 780, minHeight: 620)
+        .frame(minWidth: 900, minHeight: 620)
         .background(AayushTheme.obsidian)
         .preferredColorScheme(.dark)
     }
 
-    private var homeTabView: some View {
-        VStack(spacing: 14) {
-            AayushCard(title: "MACBOOK AIR M4 // LIVE HARDWARE TELEMETRY", highlight: true) {
-                Text("CHIP: \(mac.chipName) • RAM: \(mac.ramText)\nOS: \(mac.osVersion)\nBATTERY: \(mac.batteryText)\nUPTIME: \(mac.uptimeText)")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundColor(AayushTheme.textPri)
-                HStack(spacing: 8) {
-                    PillButton(title: "🔄 REFRESH", highlight: true) { mac.refresh() }
-                    PillButton(title: mac.darkMode ? "☀️ LIGHT MODE" : "🌙 DARK MODE") { mac.toggleDarkMode() }
-                    PillButton(title: "🔒 SLEEP DISPLAY") { mac.lockScreen() }
-                    PillButton(title: "🔔 CHIME") { mac.playChime() }
-                }
-            }
-
-            AayushCard(title: "PIXEL 7 PANTHER // DIRECT BLUETOOTH LINK (ZERO WI-FI)") {
-                HStack {
-                    Text("DEVICE: \(pixelBt.deviceName) • LINK: \(pixelBt.statusText)\nBATTERY: \(pixelBt.pixelBattery) • TEMP: \(pixelBt.pixelTemp)")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundColor(AayushTheme.textPri)
-                    Spacer()
-                }
-                HStack(spacing: 8) {
-                    PillButton(title: pixelBt.connected ? "🔄 REFRESH BT" : "📡 CONNECT BT", highlight: true) {
-                        if pixelBt.connected { pixelBt.sendCommand(["cmd": "STATUS"]) }
-                        else { pixelBt.connectToPixel() }
+    private var homeBentoView: some View {
+        VStack(spacing: 16) {
+            HStack(alignment: .top, spacing: 16) {
+                // Card 1: MacBook Air M4
+                BentoCard(
+                    title: "MACBOOK AIR M4",
+                    badge: StatusBadge(text: mac.chargingState, color: AayushTheme.green),
+                    highlight: true
+                ) {
+                    HStack(spacing: 10) {
+                        StatTile(label: "BATTERY", value: mac.batteryPct, accent: AayushTheme.green)
+                        StatTile(label: "MEMORY", value: mac.ramText)
+                        StatTile(label: "UPTIME", value: mac.uptimeText)
                     }
-                    PillButton(title: "📋 PUSH CLIPBOARD") { pixelBt.pushMacClipboard() }
-                    PillButton(title: "📥 PULL CLIPBOARD") { pixelBt.sendCommand(["cmd": "CLIP_GET"]) }
-                    PillButton(title: "⚙️ BT SETTINGS") { pixelBt.openMacBluetoothSettings() }
+                    HStack(spacing: 8) {
+                        PillButton(title: "🔄 REFRESH", highlight: true) { mac.refresh() }
+                        PillButton(title: mac.darkMode ? "☀️ LIGHT" : "🌙 DARK") { mac.toggleDarkMode() }
+                        PillButton(title: "🔒 SLEEP") { mac.lockScreen() }
+                        PillButton(title: "🔔 CHIME") { mac.playChime() }
+                    }
+                }
+
+                // Card 2: Pixel 7 Bluetooth
+                BentoCard(
+                    title: "PIXEL 7 PANTHER (BT)",
+                    badge: StatusBadge(
+                        text: pixelBt.statusText,
+                        color: pixelBt.connected ? AayushTheme.green : (pixelBt.connecting ? AayushTheme.papaya : AayushTheme.amber)
+                    )
+                ) {
+                    HStack(spacing: 10) {
+                        StatTile(label: "BATTERY", value: pixelBt.pixelBattery, accent: AayushTheme.green)
+                        StatTile(label: "TEMP", value: pixelBt.pixelTemp, accent: AayushTheme.papaya)
+                        StatTile(label: "LINK", value: pixelBt.connected ? "RFCOMM" : "IDLE")
+                    }
+                    HStack(spacing: 8) {
+                        PillButton(title: pixelBt.connected ? "🔄 STATS" : "📡 CONNECT BT", highlight: true) {
+                            if pixelBt.connected { pixelBt.sendCommand(["cmd": "STATUS"]) }
+                            else { pixelBt.connectToPixel() }
+                        }
+                        PillButton(title: "📤 PUSH CLIP") { pixelBt.pushMacClipboard() }
+                        PillButton(title: "📥 PULL CLIP") { pixelBt.sendCommand(["cmd": "CLIP_GET"]) }
+                    }
                 }
             }
 
-            AayushCard(title: "BOAT WATCH FLASH // QUICK BLE CONTROL") {
-                Text(String(format: "BATTERY: %@ • FW: %@ • SLOT: %@ • CRC: %@",
-                            watch.battery >= 0 ? "\(watch.battery)%" : "--%",
-                            watch.firmware,
-                            watch.slot >= 0 ? "\(watch.slot)" : "--",
-                            watch.crc))
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundColor(AayushTheme.textPri)
+            // Card 3: boAt Watch Flash Quick Deck
+            BentoCard(
+                title: "BOAT WATCH FLASH // K6 BLE",
+                badge: StatusBadge(text: watch.status, color: watch.busy ? AayushTheme.papaya : AayushTheme.green)
+            ) {
+                HStack(spacing: 10) {
+                    StatTile(label: "BATTERY", value: watch.battery >= 0 ? "\(watch.battery)%" : "--%", accent: AayushTheme.green)
+                    StatTile(label: "FIRMWARE", value: watch.firmware)
+                    StatTile(label: "SLOT", value: watch.slot >= 0 ? "SLOT \(watch.slot)" : "--", accent: AayushTheme.papaya)
+                    StatTile(label: "CRC-16", value: watch.crc)
+                }
                 HStack(spacing: 8) {
                     PillButton(title: "📡 READ STATS", highlight: true) { watch.runHelper(["stats"], label: "READING STATS") }
                     PillButton(title: "🕒 SYNC 24H") { watch.runHelper(["sync-time"], label: "SYNC TIME 24H") }
                     PillButton(title: "📳 FIND WATCH") { watch.runHelper(["buzz", "3"], label: "FIND WATCH") }
+                    PillButton(title: "🕷️ FLASH V4") { watch.flashPreset("spider_flagship_v4.bin", title: "Flagship v4") }
                     PillButton(title: "⌚ OPEN STUDIO") { selectedTab = .watch }
                 }
             }
         }
     }
 
-    private var watchTabView: some View {
-        VStack(spacing: 14) {
-            AayushCard(title: "BOAT WATCH FLASH // K6 BLE CONTROLLER", highlight: true) {
-                HStack {
-                    Text(String(format: "DEVICE: FLASH (08:7C:85:06:37:E6) • MTU: %@\nBATTERY: %@ • FW: %@ • SLOT: %@ • CRC: %@",
-                                watch.mtu > 0 ? "\(watch.mtu)" : "--",
-                                watch.battery >= 0 ? "\(watch.battery)%" : "--%",
-                                watch.firmware,
-                                watch.slot >= 0 ? "\(watch.slot)" : "--",
-                                watch.crc))
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundColor(AayushTheme.textPri)
-                    Spacer()
-                    Text(watch.status)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(watch.busy ? AayushTheme.obsidian : AayushTheme.green)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(watch.busy ? AayushTheme.papaya : AayushTheme.elevated)
-                        .clipShape(Capsule())
+    private var watchStudioView: some View {
+        VStack(spacing: 16) {
+            BentoCard(
+                title: "FLASH TELEMETRY & QUICK CONTROLS",
+                badge: StatusBadge(text: watch.status, color: watch.busy ? AayushTheme.papaya : AayushTheme.green),
+                highlight: true
+            ) {
+                HStack(spacing: 10) {
+                    StatTile(label: "BATTERY", value: watch.battery >= 0 ? "\(watch.battery)%" : "--%", accent: AayushTheme.green)
+                    StatTile(label: "FIRMWARE", value: watch.firmware)
+                    StatTile(label: "ACTIVE SLOT", value: watch.slot >= 0 ? "\(watch.slot)" : "--", accent: AayushTheme.papaya)
+                    StatTile(label: "CRC-16", value: watch.crc)
+                    StatTile(label: "BLE MTU", value: watch.mtu > 0 ? "\(watch.mtu)" : "--")
                 }
                 HStack(spacing: 8) {
                     PillButton(title: "📡 READ STATS", highlight: true) { watch.runHelper(["stats"], label: "READING STATS") }
@@ -637,68 +798,49 @@ struct ContentView: View {
                 }
             }
 
-            AayushCard(title: "INSTANT WATCHFACE SLOT SWITCHER (0.1S)") {
-                HStack(spacing: 8) {
-                    ForEach([0, 1, 2, 3, 4, 5], id: \.self) { s in
-                        PillButton(title: "SLOT \(s)") {
-                            watch.runHelper(["slot", "\(s)"], label: "SWITCH SLOT \(s)")
+            HStack(alignment: .top, spacing: 16) {
+                BentoCard(title: "INSTANT SLOT SWITCHER (0.1S)") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
+                        ForEach([0, 1, 2, 3, 4, 5], id: \.self) { s in
+                            PillButton(title: "SLOT \(s)") { watch.runHelper(["slot", "\(s)"], label: "SLOT \(s)") }
                         }
+                        PillButton(title: "SLOT 7", highlight: true) { watch.runHelper(["slot", "7"], label: "SLOT 7") }
                     }
-                    PillButton(title: "SLOT 7 (CUSTOM)", highlight: true) {
-                        watch.runHelper(["slot", "7"], label: "SWITCH SLOT 7")
+                }
+
+                BentoCard(title: "BUNDLED SPIDER-MAN HUDS") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            PillButton(title: "🕷️ FLAGSHIP v4", highlight: true) { watch.flashPreset("spider_flagship_v4.bin", title: "Flagship v4") }
+                            PillButton(title: "🕸️ FLAGSHIP v3") { watch.flashPreset("spider_flagship_v3.bin", title: "Flagship v3") }
+                            PillButton(title: "⚡ ALL-IN-ONE") { watch.flashPreset("spider_all_in_one_hud.bin", title: "All-In-One") }
+                        }
+                        Text("v4 = latest Obsidian/Red Spider-Man HUD (CRC 0x9E37)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(AayushTheme.textMut)
                     }
                 }
             }
 
-            AayushCard(title: "WATCHFACE STUDIO & FLASHER (BGR565 + CRC-16/BUYPASS)") {
-                Text("BUNDLED SPIDER-MAN HUDS (1-TAP FLASH):")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundColor(AayushTheme.textSec)
-                HStack(spacing: 8) {
-                    PillButton(title: "🕷️ FLAGSHIP v4", highlight: true) {
-                        watch.flashPreset("spider_flagship_v4.bin", title: "Flagship v4")
-                    }
-                    PillButton(title: "🕸️ FLAGSHIP v3") {
-                        watch.flashPreset("spider_flagship_v3.bin", title: "Flagship v3")
-                    }
-                    PillButton(title: "⚡ ALL-IN-ONE HUD") {
-                        watch.flashPreset("spider_all_in_one_hud.bin", title: "All-In-One HUD")
-                    }
-                }
-
-                Divider().background(AayushTheme.border)
-
-                Text("CUSTOM PHOTO WALLPAPER OR .BIN DIAL:")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundColor(AayushTheme.textSec)
-
+            BentoCard(title: "CUSTOM PHOTO WALLPAPER OR .BIN FLASHER") {
                 HStack(spacing: 8) {
                     ForEach(["upper", "lower", "top"], id: \.self) { pos in
-                        PillButton(title: "POS: \(pos.uppercased())", highlight: watch.clockPos == pos) {
-                            watch.clockPos = pos
-                        }
+                        PillButton(title: "POS: \(pos.uppercased())", highlight: watch.clockPos == pos) { watch.clockPos = pos }
                     }
                     Spacer()
                     ForEach([("WHITE", "FFFFFF"), ("PAPAYA", "FF8000"), ("RED", "EB2032"), ("CYAN", "00E5FF")], id: \.1) { name, hex in
-                        PillButton(title: name, highlight: watch.clockColor == hex) {
-                            watch.clockColor = hex
-                        }
+                        PillButton(title: name, highlight: watch.clockColor == hex) { watch.clockColor = hex }
                     }
                 }
-
-                HStack(spacing: 8) {
-                    PillButton(title: "🖼️ PICK PHOTO OR .BIN & FLASH", highlight: true) {
-                        watch.pickAndFlashFile()
-                    }
+                HStack(spacing: 12) {
+                    PillButton(title: "🖼️ PICK PHOTO OR .BIN & FLASH", highlight: true) { watch.pickAndFlashFile() }
                     if watch.progress > 0 || watch.busy {
-                        ProgressView(value: Double(watch.progress), total: 100.0)
-                            .tint(AayushTheme.papaya)
+                        ProgressView(value: Double(watch.progress), total: 100.0).tint(AayushTheme.papaya)
                         Text("\(watch.progress)%")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
                             .foregroundColor(AayushTheme.papaya)
                     }
                 }
-
                 Text(watch.logs.joined(separator: "\n"))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(AayushTheme.textSec)
@@ -711,21 +853,33 @@ struct ContentView: View {
         }
     }
 
-    private var pixelTabView: some View {
-        VStack(spacing: 14) {
-            AayushCard(title: "PIXEL 7 PANTHER // DIRECT BLUETOOTH RFCOMM (PRIVATE, NO WI-FI)", highlight: true) {
-                Text("STATUS: \(pixelBt.statusText)\nDEVICE: \(pixelBt.deviceName) • BATTERY: \(pixelBt.pixelBattery) • TEMP: \(pixelBt.pixelTemp)")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundColor(pixelBt.connected ? AayushTheme.green : AayushTheme.textPri)
+    private var pixelBtView: some View {
+        VStack(spacing: 16) {
+            BentoCard(
+                title: "PIXEL 7 PANTHER // DIRECT BLUETOOTH RFCOMM",
+                badge: StatusBadge(
+                    text: pixelBt.statusText,
+                    color: pixelBt.connected ? AayushTheme.green : (pixelBt.connecting ? AayushTheme.papaya : AayushTheme.amber)
+                ),
+                highlight: true
+            ) {
+                HStack(spacing: 10) {
+                    StatTile(label: "DEVICE", value: pixelBt.deviceName)
+                    StatTile(label: "BATTERY", value: pixelBt.pixelBattery, accent: AayushTheme.green)
+                    StatTile(label: "TEMP", value: pixelBt.pixelTemp, accent: AayushTheme.papaya)
+                    StatTile(label: "TRANSPORT", value: pixelBt.connected ? "BT RFCOMM" : "IDLE")
+                }
                 HStack(spacing: 8) {
-                    PillButton(title: "📡 CONNECT VIA BLUETOOTH", highlight: true) { pixelBt.connectToPixel() }
+                    PillButton(title: pixelBt.connecting ? "⏳ CONNECTING..." : "📡 CONNECT VIA BLUETOOTH", highlight: true) {
+                        pixelBt.connectToPixel()
+                    }
                     PillButton(title: "🔄 REFRESH STATS") { pixelBt.sendCommand(["cmd": "STATUS"]) }
                     PillButton(title: "🔌 DISCONNECT") { pixelBt.disconnect() }
                     PillButton(title: "⚙️ MAC BT SETTINGS") { pixelBt.openMacBluetoothSettings() }
                 }
             }
 
-            AayushCard(title: "BLUETOOTH CLIPBOARD & DEVICE ACTIONS") {
+            BentoCard(title: "BLUETOOTH CLIPBOARD & LOGS") {
                 HStack(spacing: 8) {
                     PillButton(title: "📤 PUSH MAC CLIPBOARD → PIXEL", highlight: true) { pixelBt.pushMacClipboard() }
                     PillButton(title: "📥 PULL PIXEL CLIPBOARD → MAC") { pixelBt.sendCommand(["cmd": "CLIP_GET"]) }
@@ -757,7 +911,7 @@ struct AayushOSMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Aayush OS V3") {
+        WindowGroup("Aayush OS V3.2") {
             ContentView()
         }
         .windowStyle(.hiddenTitleBar)
