@@ -99,6 +99,7 @@ public final class BoatFlashManager {
     private BluetoothLeScanner scanner;
     private ScanCallback activeScanCallback;
     private final AtomicBoolean ready = new AtomicBoolean(false);
+    private final AtomicBoolean autoReconnect = new AtomicBoolean(false);
     private int seqCounter = 0;
 
     // Synchronization for GATT writes and K6 frame ACKs/replies
@@ -147,6 +148,7 @@ public final class BoatFlashManager {
     }
 
     public void scanAndConnect() {
+        autoReconnect.set(true);
         if (!hasBlePermissions(appCtx)) {
             state.statusText = "BLE PERMISSION NEEDED";
             notifyState();
@@ -254,6 +256,7 @@ public final class BoatFlashManager {
     }
 
     public void disconnect() {
+        autoReconnect.set(false);
         disconnectInternal(true);
     }
 
@@ -293,6 +296,15 @@ public final class BoatFlashManager {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 log("GATT disconnected (status=" + status + ")");
                 disconnectInternal(true);
+                if (autoReconnect.get()) {
+                    state.statusText = "RECONNECTING TO FLASH...";
+                    notifyState();
+                    mainHandler.postDelayed(() -> {
+                        if (autoReconnect.get() && !state.connected && !state.scanning) {
+                            scanAndConnect();
+                        }
+                    }, 3000);
+                }
             }
         }
 

@@ -30,7 +30,7 @@ enum AppTab: String, CaseIterable {
 // DIRECT BLUETOOTH RFCOMM CLIENT (MACBOOK <-> PIXEL 7, ZERO WI-FI)
 // =============================================================================
 
-final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelegate {
+final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelegate, IOBluetoothDeviceAsyncCallbacks {
     @Published var connected = false
     @Published var statusText = "DISCONNECTED (BLUETOOTH)"
     @Published var deviceName = "Pixel 7"
@@ -40,6 +40,7 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
     @Published var logs: [String] = ["Pair Pixel 7 in macOS Bluetooth Settings once, then tap CONNECT VIA BLUETOOTH."]
 
     private var rfcommChannel: IOBluetoothRFCOMMChannel?
+    private var targetDevice: IOBluetoothDevice?
     private var rxBuffer = Data()
     private let serviceUUID = IOBluetoothSDPUUID(data: Data([
         0x81, 0x81, 0xAA, 0x00, 0x50, 0x50, 0x40, 0x00,
@@ -72,46 +73,70 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
             return
         }
 
+        self.targetDevice = dev
         DispatchQueue.main.async {
             self.deviceName = dev.name ?? "Pixel 7"
             self.statusText = "QUERYING SDP OVER BT..."
             self.addLog("Found paired device: \(self.deviceName) (\(dev.addressString ?? ""))")
         }
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            if dev.performSDPQuery(nil) != kIOReturnSuccess {
-                self.addLog("SDP query failed — ensure Aayush OS is open on Pixel 7.")
-            }
-            guard let record = dev.getServiceRecord(for: self.serviceUUID) else {
-                DispatchQueue.main.async {
-                    self.statusText = "OPEN AAYUSH OS ON PIXEL"
-                    self.addLog("AayushOS_BT service not found on \(self.deviceName). Open Aayush OS on Pixel 7 & retry.")
-                }
-                return
-            }
-            var channelID: BluetoothRFCOMMChannelID = 0
-            if record.getRFCOMMChannelID(&channelID) != kIOReturnSuccess {
-                DispatchQueue.main.async {
-                    self.statusText = "RFCOMM CHANNEL ERROR"
-                    self.addLog("Could not read RFCOMM channel ID.")
-                }
-                return
-            }
-
-            var chan: IOBluetoothRFCOMMChannel?
-            let rc = dev.openRFCOMMChannelSync(&chan, withChannelID: channelID, delegate: self)
+        let rc = dev.performSDPQuery(self)
+        if rc != kIOReturnSuccess {
             DispatchQueue.main.async {
-                if rc == kIOReturnSuccess, let c = chan {
-                    self.rfcommChannel = c
-                    self.connected = true
-                    self.statusText = "CONNECTED (BT RFCOMM)"
-                    self.addLog("Connected directly to \(self.deviceName) over Bluetooth (ch \(channelID))!")
-                    self.sendCommand(["cmd": "STATUS"])
-                } else {
-                    self.connected = false
-                    self.statusText = "BT CONNECT FAILED"
-                    self.addLog("Failed to open RFCOMM channel (code \(rc)).")
-                }
+                self.statusText = "SDP QUERY FAILED"
+                self.addLog("performSDPQuery failed (code \(rc)).")
+            }
+        }
+    }
+
+    func remoteNameRequestComplete(_ device: IOBluetoothDevice!, status: IOReturn) {}
+    func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {}
+
+    func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
+        if status != kIOReturnSuccess {
+            DispatchQueue.main.async {
+                self.statusText = "SDP FAILED (\(status))"
+                self.addLog("SDP query failed (status \(status)). Ensure Bluetooth is on & Pixel unlocked.")
+            }
+            return
+        }
+        let services = (device.services as? [IOBluetoothSDPServiceRecord]) ?? []
+        let match = services.first { rec in
+            if let name = rec.getServiceName(), name == "AayushOS_BT" { return true }
+            if rec.hasService(from: [self.serviceUUID]) { return true }
+            return false
+        } ?? device.getServiceRecord(for: self.serviceUUID)
+
+        guard let record = match else {
+            let names = services.compactMap { $0.getServiceName() }.joined(separator: ", ")
+            DispatchQueue.main.async {
+                self.statusText = "OPEN AAYUSH OS ON PIXEL"
+                self.addLog("AayushOS_BT not in SDP (\(services.count) services: \(names)).")
+            }
+            return
+        }
+        var channelID: BluetoothRFCOMMChannelID = 0
+        if record.getRFCOMMChannelID(&channelID) != kIOReturnSuccess {
+            DispatchQueue.main.async {
+                self.statusText = "RFCOMM CHANNEL ERROR"
+                self.addLog("Could not read RFCOMM channel ID.")
+            }
+            return
+        }
+
+        var chan: IOBluetoothRFCOMMChannel?
+        let rc = device.openRFCOMMChannelSync(&chan, withChannelID: channelID, delegate: self)
+        DispatchQueue.main.async {
+            if rc == kIOReturnSuccess, let c = chan {
+                self.rfcommChannel = c
+                self.connected = true
+                self.statusText = "CONNECTED (BT RFCOMM)"
+                self.addLog("Connected directly to \(self.deviceName) over Bluetooth (ch \(channelID))!")
+                self.sendCommand(["cmd": "STATUS"])
+            } else {
+                self.connected = false
+                self.statusText = "BT CONNECT FAILED (\(rc))"
+                self.addLog("Failed to open RFCOMM channel (code \(rc)).")
             }
         }
     }
