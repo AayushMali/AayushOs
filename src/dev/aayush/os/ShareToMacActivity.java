@@ -72,6 +72,22 @@ public class ShareToMacActivity extends Activity {
 
     private boolean uploadUri(Uri uri) throws Exception {
         String name = queryFilename(uri);
+        long size = queryFileSize(uri);
+        byte[] fallbackBytes = null;
+        if (size <= 0) {
+            try (InputStream is = getContentResolver().openInputStream(uri);
+                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+                if (is == null) throw new IllegalStateException("Cannot open file");
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    bos.write(buf, 0, n);
+                }
+                fallbackBytes = bos.toByteArray();
+                size = fallbackBytes.length;
+            }
+        }
+
         String token = MacCompanion.getAuthToken(this);
         String[] hosts = buildCandidateHosts();
 
@@ -85,18 +101,24 @@ public class ShareToMacActivity extends Activity {
                 conn.setConnectTimeout(2000);
                 conn.setReadTimeout(30000);
                 conn.setDoOutput(true);
-                conn.setChunkedStreamingMode(16384);
+                conn.setFixedLengthStreamingMode(size);
+                conn.setRequestProperty("Content-Length", String.valueOf(size));
                 conn.setRequestProperty("X-Aayush-Token", token);
                 conn.setRequestProperty("X-Filename", URLEncoder.encode(name, "UTF-8"));
                 conn.setRequestProperty("X-Dest-Folder", "PixelDrop");
 
-                try (InputStream is = getContentResolver().openInputStream(uri);
-                     OutputStream os = conn.getOutputStream()) {
-                    if (is == null) throw new IllegalStateException("Cannot open file");
-                    byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = is.read(buf)) != -1) {
-                        os.write(buf, 0, n);
+                try (OutputStream os = conn.getOutputStream()) {
+                    if (fallbackBytes != null) {
+                        os.write(fallbackBytes);
+                    } else {
+                        try (InputStream is = getContentResolver().openInputStream(uri)) {
+                            if (is == null) throw new IllegalStateException("Cannot open file");
+                            byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = is.read(buf)) != -1) {
+                                os.write(buf, 0, n);
+                            }
+                        }
                     }
                     os.flush();
                 }
@@ -110,6 +132,24 @@ public class ShareToMacActivity extends Activity {
         }
         if (lastEx != null) throw lastEx;
         return false;
+    }
+
+    private long queryFileSize(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) {
+                    long s = c.getLong(idx);
+                    if (s > 0) return s;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null && afd.getLength() > 0) return afd.getLength();
+        } catch (Exception ignored) {
+        }
+        return -1L;
     }
 
     private String[] buildCandidateHosts() {
