@@ -206,7 +206,7 @@ public class MainActivity extends Activity {
                 "🏎️ #81 F1 & MODES",
                 "🛠️ DEV & AI",
                 "💻 MAC M4 & WIDGETS",
-                "⌚ FLASH WATCH"
+                "WATCH"
         };
 
         for (int i = 0; i < labels.length; i++) {

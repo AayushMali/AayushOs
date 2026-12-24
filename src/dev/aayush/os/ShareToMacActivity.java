@@ -180,7 +180,7 @@ public class ShareToMacActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
-        return name;
+        return new java.io.File(name).getName();
     }
 
     private void postTransferNotification(String title, String body) {

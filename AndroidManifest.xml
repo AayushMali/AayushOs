@@ -85,10 +85,10 @@
             </intent-filter>
         </activity>
 
-        <!-- AirDrop-style Share Sheet Receiver (Any File -> Mac PixelDrop) -->
+        <!-- Share Sheet Receiver (Any File -> Mac PixelDrop) -->
         <activity
             android:name=".ShareToMacActivity"
-            android:label="⚡ Send to Mac"
+            android:label="Send to Mac"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="true">
             <intent-filter>

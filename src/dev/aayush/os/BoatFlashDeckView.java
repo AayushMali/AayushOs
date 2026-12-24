@@ -66,7 +66,7 @@ public final class BoatFlashDeckView implements BoatFlashManager.Listener {
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = Theme.createSectionLabel(act, "BOAT WATCH FLASH // K6 BLE CONTROLLER");
+        TextView title = Theme.createSectionLabel(act, "WATCH FLASH • BLE");
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tLp.rightMargin = Theme.dp(act, 8);
         title.setLayoutParams(tLp);
@@ -93,17 +93,17 @@ public final class BoatFlashDeckView implements BoatFlashManager.Listener {
         LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.HORIZONTAL);
 
-        row.addView(makeActionBtn(act, "📡 SCAN & CONNECT", true, v -> {
+        row.addView(makeActionBtn(act, "Connect", true, v -> {
             if (!BoatFlashManager.hasBlePermissions(act)) {
                 requestBlePermissions(act);
                 return;
             }
             mgr.scanAndConnect();
         }));
-        row.addView(makeActionBtn(act, "🔄 REFRESH STATS", false, v -> mgr.refreshTelemetry()));
-        row.addView(makeActionBtn(act, "🔌 DISCONNECT", false, v -> mgr.disconnect()));
+        row.addView(makeActionBtn(act, "Refresh", false, v -> mgr.refreshTelemetry()));
+        row.addView(makeActionBtn(act, "Disconnect", false, v -> mgr.disconnect()));
 
-        permBtn = makeActionBtn(act, "🔐 GRANT BLE PERMS", false, v -> requestBlePermissions(act));
+        permBtn = makeActionBtn(act, "BLE Permission", false, v -> requestBlePermissions(act));
         permBtn.setVisibility(BoatFlashManager.hasBlePermissions(act) ? View.GONE : View.VISIBLE);
         row.addView(permBtn);
 
@@ -133,9 +133,9 @@ public final class BoatFlashDeckView implements BoatFlashManager.Listener {
         LinearLayout actionRow = new LinearLayout(act);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        actionRow.addView(makeActionBtn(act, "🕒 SYNC TIME (24H)", true, v -> mgr.syncTime(true)));
-        actionRow.addView(makeActionBtn(act, "🕒 SYNC TIME (12H)", false, v -> mgr.syncTime(false)));
-        actionRow.addView(makeActionBtn(act, "📳 FIND WATCH (3× BUZZ)", false, v -> mgr.findWatchPulse(3)));
+        actionRow.addView(makeActionBtn(act, "Sync 24h", true, v -> mgr.syncTime(true)));
+        actionRow.addView(makeActionBtn(act, "Sync 12h", false, v -> mgr.syncTime(false)));
+        actionRow.addView(makeActionBtn(act, "Find Watch", false, v -> mgr.findWatchPulse(3)));
         actionScroll.addView(actionRow);
         card.addView(actionScroll);
 
@@ -187,11 +187,11 @@ public final class BoatFlashDeckView implements BoatFlashManager.Listener {
         presetScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout presetRow = new LinearLayout(act);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
-        presetRow.addView(makeActionBtn(act, "🕷️ FLAGSHIP v4", true,
+        presetRow.addView(makeActionBtn(act, "Flagship v4", true,
                 v -> flashBundledRaw(act, R.raw.spider_flagship_v4, "Flagship v4")));
-        presetRow.addView(makeActionBtn(act, "🕸️ FLAGSHIP v3", false,
+        presetRow.addView(makeActionBtn(act, "Flagship v3", false,
                 v -> flashBundledRaw(act, R.raw.spider_flagship_v3, "Flagship v3")));
-        presetRow.addView(makeActionBtn(act, "⚡ ALL-IN-ONE HUD", false,
+        presetRow.addView(makeActionBtn(act, "All-In-One HUD", false,
                 v -> flashBundledRaw(act, R.raw.spider_all_in_one_hud, "All-In-One HUD")));
         presetScroll.addView(presetRow);
         card.addView(presetScroll);
@@ -255,13 +255,13 @@ public final class BoatFlashDeckView implements BoatFlashManager.Listener {
         pickScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout pickRow = new LinearLayout(act);
         pickRow.setOrientation(LinearLayout.HORIZONTAL);
-        pickRow.addView(makeActionBtn(act, "🖼️ PICK PHOTO & FLASH", true, v -> {
+        pickRow.addView(makeActionBtn(act, "Pick Photo", true, v -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("image/*");
             act.startActivityForResult(intent, REQ_PICK_WATCH_IMAGE);
         }));
-        pickRow.addView(makeActionBtn(act, "📦 PICK .BIN & FLASH", false, v -> {
+        pickRow.addView(makeActionBtn(act, "Pick .bin", false, v -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");

@@ -139,9 +139,17 @@ public final class OppoHubServer {
 
             int contentLength = 0;
             String hdr;
+            String reqToken = "";
             while ((hdr = reader.readLine()) != null && !hdr.isEmpty()) {
-                if (hdr.toLowerCase(Locale.US).startsWith("content-length:")) {
-                    contentLength = Integer.parseInt(hdr.substring(15).trim());
+                String low = hdr.toLowerCase(Locale.US);
+                if (low.startsWith("content-length:")) {
+                    try {
+                        contentLength = Math.max(0, Integer.parseInt(hdr.substring(15).trim()));
+                    } catch (NumberFormatException ignored) {
+                        contentLength = 0;
+                    }
+                } else if (low.startsWith("x-aayush-token:")) {
+                    reqToken = hdr.substring(15).trim();
                 }
             }
 
@@ -158,6 +166,12 @@ public final class OppoHubServer {
             }
 
             String peer = s.getInetAddress() != null ? s.getInetAddress().getHostAddress() : "peer";
+            String expectedToken = MacCompanion.getAuthToken(ctx);
+            boolean isApi = path.startsWith("/hub/");
+            if (isApi && !expectedToken.isEmpty() && !expectedToken.equals(reqToken)) {
+                sendHttp(s.getOutputStream(), 401, "application/json", "{\"ok\":false,\"error\":\"Unauthorized\"}");
+                return;
+            }
             if ("GET".equals(method) && ("/".equals(path) || "/dashboard".equals(path))) {
                 sendHttp(s.getOutputStream(), 200, "text/html; charset=utf-8", HUB_HTML);
             } else if ("GET".equals(method) && "/hub/status".equals(path)) {
@@ -206,7 +220,7 @@ public final class OppoHubServer {
         String hdr = "HTTP/1.1 " + code + " OK\r\n"
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + bytes.length + "\r\n"
-                + "Access-Control-Allow-Origin: *\r\n"
+                + "X-Content-Type-Options: nosniff\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(hdr.getBytes(StandardCharsets.US_ASCII));
         out.write(bytes);
