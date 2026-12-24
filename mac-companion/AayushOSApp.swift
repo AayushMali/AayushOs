@@ -125,18 +125,35 @@ final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMC
         }
 
         var chan: IOBluetoothRFCOMMChannel?
-        let rc = device.openRFCOMMChannelSync(&chan, withChannelID: channelID, delegate: self)
+        let rc = device.openRFCOMMChannelAsync(&chan, withChannelID: channelID, delegate: self)
+        if rc == kIOReturnSuccess {
+            self.rfcommChannel = chan
+            DispatchQueue.main.async {
+                self.statusText = "OPENING RFCOMM CH \(channelID)..."
+                self.addLog("Opening RFCOMM channel \(channelID) to \(self.deviceName)...")
+            }
+        } else {
+            DispatchQueue.main.async {
+                self.connected = false
+                self.statusText = "BT CONNECT FAILED (\(rc))"
+                self.addLog("Failed to start RFCOMM open (code \(rc)).")
+            }
+        }
+    }
+
+    func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
         DispatchQueue.main.async {
-            if rc == kIOReturnSuccess, let c = chan {
+            if error == kIOReturnSuccess, let c = rfcommChannel {
                 self.rfcommChannel = c
                 self.connected = true
                 self.statusText = "CONNECTED (BT RFCOMM)"
-                self.addLog("Connected directly to \(self.deviceName) over Bluetooth (ch \(channelID))!")
+                self.addLog("Connected directly to \(self.deviceName) over Bluetooth!")
                 self.sendCommand(["cmd": "STATUS"])
             } else {
                 self.connected = false
-                self.statusText = "BT CONNECT FAILED (\(rc))"
-                self.addLog("Failed to open RFCOMM channel (code \(rc)).")
+                self.rfcommChannel = nil
+                self.statusText = "BT OPEN FAILED (\(error))"
+                self.addLog("RFCOMM open failed (status \(error)). Ensure Pixel 7 Bluetooth is ON.")
             }
         }
     }
