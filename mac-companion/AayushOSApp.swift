@@ -430,9 +430,80 @@ final class MacSystemController: ObservableObject {
     @Published var chargingState = "--"
     @Published var uptimeText = "--"
     @Published var darkMode = true
+    @Published var usbTunnelActive = false
+    @Published var fileDropStatus = "Drag & drop any file here, or pick a file to send to Pixel 7."
+
+    private var adbPath: String {
+        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/adb") { return "/opt/homebrew/bin/adb" }
+        let sdkAdb = NSHomeDirectory() + "/.android-sdk/platform-tools/adb"
+        if FileManager.default.isExecutableFile(atPath: sdkAdb) { return sdkAdb }
+        return "/usr/local/bin/adb"
+    }
 
     init() {
         refresh()
+        setupUsbTunnelAndBridge()
+    }
+
+    func setupUsbTunnelAndBridge() {
+        DispatchQueue.global(qos: .utility).async {
+            let devs = self.shell(self.adbPath, ["devices"])
+            let hasPixel = devs.contains("2A311FDH200A4A") || devs.components(separatedBy: "\n").dropFirst().contains { $0.contains("\tdevice") }
+            var tunnelOk = false
+            if hasPixel {
+                _ = self.shell(self.adbPath, ["reverse", "tcp:8181", "tcp:8181"])
+                _ = self.shell(self.adbPath, ["forward", "tcp:8183", "tcp:8183"])
+                tunnelOk = true
+            }
+            // Ensure aayush_mac_bridge.py is running for Pixel -> Mac Share Sheet uploads
+            let pg = self.shell("/usr/bin/pgrep", ["-f", "aayush_mac_bridge.py"])
+            if pg.isEmpty {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/python3")
+                p.arguments = ["/Users/aayushmali/Developer/Projects/AayushOS/mac-companion/aayush_mac_bridge.py"]
+                try? p.run()
+            }
+            DispatchQueue.main.async {
+                self.usbTunnelActive = tunnelOk
+                if tunnelOk {
+                    self.fileDropStatus = "USB Tunnel active (8181/8183). Share from Pixel or drop files here!"
+                }
+            }
+        }
+    }
+
+    func sendFileToPixel(_ url: URL) {
+        let filename = url.lastPathComponent
+        DispatchQueue.main.async {
+            self.fileDropStatus = "Sending \(filename) to Pixel 7..."
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let out = self.shell(self.adbPath, ["push", url.path, "/sdcard/Download/AayushOS/\(filename)"])
+            DispatchQueue.main.async {
+                if out.contains("pushed") || out.contains("1 file") {
+                    self.fileDropStatus = "Sent \(filename) → Pixel Download/AayushOS/"
+                } else {
+                    self.fileDropStatus = "Failed: \(out.isEmpty ? "Connect Pixel via USB or Tailscale" : out)"
+                }
+            }
+        }
+    }
+
+    func pickAndSendFileToPixel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Send to Pixel 7"
+        if panel.runModal() == .OK, let url = panel.url {
+            sendFileToPixel(url)
+        }
+    }
+
+    func openPixelDropFolder() {
+        let dir = NSHomeDirectory() + "/Downloads/PixelDrop"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: dir))
     }
 
     func refresh() {
@@ -771,6 +842,39 @@ struct ContentView: View {
                     PillButton(title: "📳 FIND WATCH") { watch.runHelper(["buzz", "3"], label: "FIND WATCH") }
                     PillButton(title: "🕷️ FLASH V4") { watch.flashPreset("spider_flagship_v4.bin", title: "Flagship v4") }
                     PillButton(title: "⌚ OPEN STUDIO") { selectedTab = .watch }
+                }
+            }
+
+            // Card 4: AirDrop-Style Instant File Drop (Mac <-> Pixel 7)
+            BentoCard(
+                title: "⚡ AIRDROP // INSTANT FILE DROP (MAC ↔ PIXEL 7)",
+                badge: StatusBadge(
+                    text: mac.usbTunnelActive ? "USB TUNNEL READY" : "WI-FI / IDLE",
+                    color: mac.usbTunnelActive ? AayushTheme.green : AayushTheme.amber
+                ),
+                highlight: true
+            ) {
+                Text(mac.fileDropStatus)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(AayushTheme.textPri)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AayushTheme.elevated)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(AayushTheme.papaya.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [6])))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                        if let item = providers.first {
+                            _ = item.loadObject(ofClass: URL.self) { url, _ in
+                                if let u = url { mac.sendFileToPixel(u) }
+                            }
+                            return true
+                        }
+                        return false
+                    }
+                HStack(spacing: 8) {
+                    PillButton(title: "📤 SEND FILE → PIXEL", highlight: true) { mac.pickAndSendFileToPixel() }
+                    PillButton(title: "📂 OPEN PIXELDROP") { mac.openPixelDropFolder() }
+                    PillButton(title: "🔌 LINK USB TUNNEL") { mac.setupUsbTunnelAndBridge() }
                 }
             }
         }
