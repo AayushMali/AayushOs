@@ -1,9 +1,11 @@
 import AppKit
+import IOBluetooth
 import SwiftUI
 import UniformTypeIdentifiers
 
 // =============================================================================
 // AAYUSH OS V3 — NATIVE macOS DESKTOP APP (CARBON BLACK + MCLAREN #81 PAPAYA)
+// Zero-Network Bluetooth-First Ecosystem (MacBook Air M4 × Pixel 7 × boAt FLASH)
 // =============================================================================
 
 enum AayushTheme {
@@ -21,8 +23,177 @@ enum AayushTheme {
 enum AppTab: String, CaseIterable {
     case home  = "🏠 HOME"
     case watch = "⌚ FLASH WATCH"
-    case pixel = "📱 PIXEL 7 & BRIDGE"
+    case pixel = "📱 PIXEL 7 (BLUETOOTH)"
 }
+
+// =============================================================================
+// DIRECT BLUETOOTH RFCOMM CLIENT (MACBOOK <-> PIXEL 7, ZERO WI-FI)
+// =============================================================================
+
+final class PixelBluetoothClient: NSObject, ObservableObject, IOBluetoothRFCOMMChannelDelegate {
+    @Published var connected = false
+    @Published var statusText = "DISCONNECTED (BLUETOOTH)"
+    @Published var deviceName = "Pixel 7"
+    @Published var pixelBattery = "--%"
+    @Published var pixelTemp = "--°C"
+    @Published var lastClipboard = ""
+    @Published var logs: [String] = ["Pair Pixel 7 in macOS Bluetooth Settings once, then tap CONNECT VIA BLUETOOTH."]
+
+    private var rfcommChannel: IOBluetoothRFCOMMChannel?
+    private var rxBuffer = Data()
+    private let serviceUUID = IOBluetoothSDPUUID(data: Data([
+        0x81, 0x81, 0xAA, 0x00, 0x50, 0x50, 0x40, 0x00,
+        0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB
+    ]))
+
+    private func addLog(_ msg: String) {
+        DispatchQueue.main.async {
+            self.logs.append("› \(msg)")
+            if self.logs.count > 10 { self.logs.removeFirst(self.logs.count - 10) }
+        }
+    }
+
+    func pairedDevicesSummary() -> [IOBluetoothDevice] {
+        (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
+    }
+
+    func connectToPixel() {
+        let paired = pairedDevicesSummary()
+        let target = paired.first {
+            let n = ($0.name ?? "").lowercased()
+            return n.contains("pixel") || n.contains("panther") || n.contains("aayush")
+        }
+
+        guard let dev = target else {
+            DispatchQueue.main.async {
+                self.statusText = "PIXEL 7 NOT PAIRED"
+                self.addLog("No paired Pixel found. Open macOS Bluetooth Settings & pair Pixel 7 first.")
+            }
+            return
+        }
+
+        DispatchQueue.main.async {
+            self.deviceName = dev.name ?? "Pixel 7"
+            self.statusText = "QUERYING SDP OVER BT..."
+            self.addLog("Found paired device: \(self.deviceName) (\(dev.addressString ?? ""))")
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            if dev.performSDPQuery(nil) != kIOReturnSuccess {
+                self.addLog("SDP query failed — ensure Aayush OS is open on Pixel 7.")
+            }
+            guard let record = dev.getServiceRecord(for: self.serviceUUID) else {
+                DispatchQueue.main.async {
+                    self.statusText = "OPEN AAYUSH OS ON PIXEL"
+                    self.addLog("AayushOS_BT service not found on \(self.deviceName). Open Aayush OS on Pixel 7 & retry.")
+                }
+                return
+            }
+            var channelID: BluetoothRFCOMMChannelID = 0
+            if record.getRFCOMMChannelID(&channelID) != kIOReturnSuccess {
+                DispatchQueue.main.async {
+                    self.statusText = "RFCOMM CHANNEL ERROR"
+                    self.addLog("Could not read RFCOMM channel ID.")
+                }
+                return
+            }
+
+            var chan: IOBluetoothRFCOMMChannel?
+            let rc = dev.openRFCOMMChannelSync(&chan, withChannelID: channelID, delegate: self)
+            DispatchQueue.main.async {
+                if rc == kIOReturnSuccess, let c = chan {
+                    self.rfcommChannel = c
+                    self.connected = true
+                    self.statusText = "CONNECTED (BT RFCOMM)"
+                    self.addLog("Connected directly to \(self.deviceName) over Bluetooth (ch \(channelID))!")
+                    self.sendCommand(["cmd": "STATUS"])
+                } else {
+                    self.connected = false
+                    self.statusText = "BT CONNECT FAILED"
+                    self.addLog("Failed to open RFCOMM channel (code \(rc)).")
+                }
+            }
+        }
+    }
+
+    func disconnect() {
+        rfcommChannel?.close()
+        rfcommChannel = nil
+        DispatchQueue.main.async {
+            self.connected = false
+            self.statusText = "DISCONNECTED (BLUETOOTH)"
+            self.addLog("Disconnected Bluetooth link.")
+        }
+    }
+
+    func sendCommand(_ dict: [String: Any]) {
+        guard let ch = rfcommChannel, ch.isOpen(),
+              let json = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
+            addLog("Not connected over Bluetooth.")
+            return
+        }
+        var line = json
+        line.append(0x0A)
+        line.withUnsafeBytes { ptr in
+            if let base = ptr.baseAddress {
+                ch.writeSync(UnsafeMutableRawPointer(mutating: base), length: UInt16(line.count))
+            }
+        }
+    }
+
+    func pushMacClipboard() {
+        let txt = NSPasteboard.general.string(forType: .string) ?? ""
+        guard !txt.isEmpty else {
+            addLog("Mac clipboard is empty.")
+            return
+        }
+        sendCommand(["cmd": "CLIP_SET", "text": txt])
+    }
+
+    func openMacBluetoothSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // IOBluetoothRFCOMMChannelDelegate
+    func rfcommChannelData(_ rfcommChannel: IOBluetoothRFCOMMChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int) {
+        let chunk = Data(bytes: dataPointer, count: dataLength)
+        rxBuffer.append(chunk)
+        while let nl = rxBuffer.firstIndex(of: 0x0A) {
+            let lineData = rxBuffer.subdata(in: 0..<nl)
+            rxBuffer.removeSubrange(0...nl)
+            if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
+                DispatchQueue.main.async {
+                    if let bat = obj["battery"] as? Int, bat >= 0 { self.pixelBattery = "\(bat)%" }
+                    if let t = obj["temp_c"] as? Double { self.pixelTemp = String(format: "%.1f°C", t) }
+                    if let txt = obj["text"] as? String {
+                        self.lastClipboard = txt
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(txt, forType: .string)
+                        self.addLog("Pulled Pixel clipboard to Mac (\(txt.count) chars).")
+                    }
+                    if let out = obj["output"] as? String {
+                        self.addLog(out)
+                    }
+                }
+            }
+        }
+    }
+
+    func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
+        DispatchQueue.main.async {
+            self.connected = false
+            self.rfcommChannel = nil
+            self.statusText = "DISCONNECTED (BLUETOOTH)"
+            self.addLog("Bluetooth channel closed by Pixel 7.")
+        }
+    }
+}
+
+// =============================================================================
+// BOAT WATCH FLASH BLE CONTROLLER (USES BoatFlashMac CoreBluetooth HELPER)
+// =============================================================================
 
 final class WatchController: ObservableObject {
     @Published var busy = false
@@ -41,9 +212,6 @@ final class WatchController: ObservableObject {
     private var helperURL: URL? {
         let bundleHelper = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/BoatFlashMac")
         if FileManager.default.isExecutableFile(atPath: bundleHelper.path) { return bundleHelper }
-        let devHelper = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("mac-companion/BoatFlashMac")
-        if FileManager.default.isExecutableFile(atPath: devHelper.path) { return devHelper }
         let absHelper = URL(fileURLWithPath: "/Users/aayushmali/Developer/Projects/AayushOS/mac-companion/BoatFlashMac")
         if FileManager.default.isExecutableFile(atPath: absHelper.path) { return absHelper }
         return nil
@@ -175,12 +343,10 @@ final class WatchController: ObservableObject {
 final class MacSystemController: ObservableObject {
     @Published var chipName = "Apple Silicon"
     @Published var osVersion = ""
+    @Published var ramText = "--"
     @Published var batteryText = "--"
-    @Published var wifiText = "--"
     @Published var uptimeText = "--"
     @Published var darkMode = true
-    @Published var bridgeStatus = "Checking..."
-    @Published var pixelOutput = "Ready."
 
     init() {
         refresh()
@@ -189,6 +355,8 @@ final class MacSystemController: ObservableObject {
     func refresh() {
         DispatchQueue.global(qos: .utility).async {
             let chip = self.shell("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"])
+            let memBytes = ProcessInfo.processInfo.physicalMemory
+            let memGb = Double(memBytes) / (1024.0 * 1024.0 * 1024.0)
             let ver = ProcessInfo.processInfo.operatingSystemVersionString
             let batt = self.shell("/usr/bin/pmset", ["-g", "batt"]).components(separatedBy: "\n").dropFirst().first ?? "--"
             let up = self.shell("/usr/bin/uptime", [])
@@ -196,41 +364,12 @@ final class MacSystemController: ObservableObject {
 
             DispatchQueue.main.async {
                 self.chipName = chip.isEmpty ? "Apple M4" : chip
+                self.ramText = String(format: "%.0f GB Unified", memGb)
                 self.osVersion = ver
                 self.batteryText = batt.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.uptimeText = up.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.darkMode = dark
             }
-        }
-        checkBridge()
-    }
-
-    func checkBridge() {
-        guard let url = URL(string: "http://127.0.0.1:8181/health") else { return }
-        URLSession.shared.dataTask(with: url) { data, resp, _ in
-            DispatchQueue.main.async {
-                if let http = resp as? HTTPURLResponse, http.statusCode == 200, data != nil {
-                    self.bridgeStatus = "ONLINE (:8181)"
-                } else {
-                    self.bridgeStatus = "OFFLINE (:8181)"
-                }
-            }
-        }.resume()
-    }
-
-    func startBridge() {
-        let script = "/Users/aayushmali/Developer/Projects/AayushOS/mac-companion/aayush_mac_bridge.py"
-        guard FileManager.default.fileExists(atPath: script) else { return }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/python3")
-        proc.arguments = [script]
-        try? proc.run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.checkBridge() }
-    }
-
-    func openDashboard() {
-        if let url = URL(string: "http://127.0.0.1:8181/dashboard") {
-            NSWorkspace.shared.open(url)
         }
     }
 
@@ -316,18 +455,18 @@ struct AayushCard<Content: View>: View {
 struct ContentView: View {
     @StateObject private var watch = WatchController()
     @StateObject private var mac = MacSystemController()
-    @State private var selectedTab: AppTab = .watch
+    @StateObject private var pixelBt = PixelBluetoothClient()
+    @State private var selectedTab: AppTab = .home
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top Header
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("AAYUSH OS V3 // MACOS EDITION")
+                    Text("AAYUSH OS V3 // BLUETOOTH-FIRST PRIVATE ECOSYSTEM")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .tracking(1.5)
                         .foregroundColor(AayushTheme.papaya)
-                    Text("MacBook Air M4 × boAt Watch Flash")
+                    Text("MacBook Air M4 × Pixel 7 × boAt Watch Flash")
                         .font(.system(size: 20, weight: .bold))
                         .foregroundColor(AayushTheme.textPri)
                 }
@@ -343,7 +482,6 @@ struct ContentView: View {
             .padding(18)
             .background(AayushTheme.obsidian)
 
-            // Tab Bar
             HStack(spacing: 8) {
                 ForEach(AppTab.allCases, id: \.self) { tab in
                     PillButton(title: tab.rawValue, highlight: selectedTab == tab) {
@@ -358,7 +496,6 @@ struct ContentView: View {
 
             Divider().background(AayushTheme.border)
 
-            // Body
             ScrollView {
                 VStack(spacing: 14) {
                     switch selectedTab {
@@ -374,7 +511,7 @@ struct ContentView: View {
             }
             .background(AayushTheme.obsidian)
         }
-        .frame(minWidth: 740, minHeight: 580)
+        .frame(minWidth: 780, minHeight: 620)
         .background(AayushTheme.obsidian)
         .preferredColorScheme(.dark)
     }
@@ -382,7 +519,7 @@ struct ContentView: View {
     private var homeTabView: some View {
         VStack(spacing: 14) {
             AayushCard(title: "MACBOOK AIR M4 // LIVE HARDWARE TELEMETRY", highlight: true) {
-                Text("CHIP: \(mac.chipName)\nOS: \(mac.osVersion)\nBATTERY: \(mac.batteryText)\nUPTIME: \(mac.uptimeText)")
+                Text("CHIP: \(mac.chipName) • RAM: \(mac.ramText)\nOS: \(mac.osVersion)\nBATTERY: \(mac.batteryText)\nUPTIME: \(mac.uptimeText)")
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(AayushTheme.textPri)
                 HStack(spacing: 8) {
@@ -390,6 +527,40 @@ struct ContentView: View {
                     PillButton(title: mac.darkMode ? "☀️ LIGHT MODE" : "🌙 DARK MODE") { mac.toggleDarkMode() }
                     PillButton(title: "🔒 SLEEP DISPLAY") { mac.lockScreen() }
                     PillButton(title: "🔔 CHIME") { mac.playChime() }
+                }
+            }
+
+            AayushCard(title: "PIXEL 7 PANTHER // DIRECT BLUETOOTH LINK (ZERO WI-FI)") {
+                HStack {
+                    Text("DEVICE: \(pixelBt.deviceName) • LINK: \(pixelBt.statusText)\nBATTERY: \(pixelBt.pixelBattery) • TEMP: \(pixelBt.pixelTemp)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(AayushTheme.textPri)
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    PillButton(title: pixelBt.connected ? "🔄 REFRESH BT" : "📡 CONNECT BT", highlight: true) {
+                        if pixelBt.connected { pixelBt.sendCommand(["cmd": "STATUS"]) }
+                        else { pixelBt.connectToPixel() }
+                    }
+                    PillButton(title: "📋 PUSH CLIPBOARD") { pixelBt.pushMacClipboard() }
+                    PillButton(title: "📥 PULL CLIPBOARD") { pixelBt.sendCommand(["cmd": "CLIP_GET"]) }
+                    PillButton(title: "⚙️ BT SETTINGS") { pixelBt.openMacBluetoothSettings() }
+                }
+            }
+
+            AayushCard(title: "BOAT WATCH FLASH // QUICK BLE CONTROL") {
+                Text(String(format: "BATTERY: %@ • FW: %@ • SLOT: %@ • CRC: %@",
+                            watch.battery >= 0 ? "\(watch.battery)%" : "--%",
+                            watch.firmware,
+                            watch.slot >= 0 ? "\(watch.slot)" : "--",
+                            watch.crc))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(AayushTheme.textPri)
+                HStack(spacing: 8) {
+                    PillButton(title: "📡 READ STATS", highlight: true) { watch.runHelper(["stats"], label: "READING STATS") }
+                    PillButton(title: "🕒 SYNC 24H") { watch.runHelper(["sync-time"], label: "SYNC TIME 24H") }
+                    PillButton(title: "📳 FIND WATCH") { watch.runHelper(["buzz", "3"], label: "FIND WATCH") }
+                    PillButton(title: "⌚ OPEN STUDIO") { selectedTab = .watch }
                 }
             }
         }
@@ -500,15 +671,37 @@ struct ContentView: View {
 
     private var pixelTabView: some View {
         VStack(spacing: 14) {
-            AayushCard(title: "CROSS-DEVICE BRIDGE (:8181) // PIXEL 7 PANTHER", highlight: true) {
-                Text("BRIDGE STATUS: \(mac.bridgeStatus)")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(mac.bridgeStatus.contains("ONLINE") ? AayushTheme.green : AayushTheme.papaya)
+            AayushCard(title: "PIXEL 7 PANTHER // DIRECT BLUETOOTH RFCOMM (PRIVATE, NO WI-FI)", highlight: true) {
+                Text("STATUS: \(pixelBt.statusText)\nDEVICE: \(pixelBt.deviceName) • BATTERY: \(pixelBt.pixelBattery) • TEMP: \(pixelBt.pixelTemp)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(pixelBt.connected ? AayushTheme.green : AayushTheme.textPri)
                 HStack(spacing: 8) {
-                    PillButton(title: "🔄 CHECK BRIDGE", highlight: true) { mac.checkBridge() }
-                    PillButton(title: "▶ START BRIDGE") { mac.startBridge() }
-                    PillButton(title: "🌐 OPEN WEB DASHBOARD") { mac.openDashboard() }
+                    PillButton(title: "📡 CONNECT VIA BLUETOOTH", highlight: true) { pixelBt.connectToPixel() }
+                    PillButton(title: "🔄 REFRESH STATS") { pixelBt.sendCommand(["cmd": "STATUS"]) }
+                    PillButton(title: "🔌 DISCONNECT") { pixelBt.disconnect() }
+                    PillButton(title: "⚙️ MAC BT SETTINGS") { pixelBt.openMacBluetoothSettings() }
                 }
+            }
+
+            AayushCard(title: "BLUETOOTH CLIPBOARD & DEVICE ACTIONS") {
+                HStack(spacing: 8) {
+                    PillButton(title: "📤 PUSH MAC CLIPBOARD → PIXEL", highlight: true) { pixelBt.pushMacClipboard() }
+                    PillButton(title: "📥 PULL PIXEL CLIPBOARD → MAC") { pixelBt.sendCommand(["cmd": "CLIP_GET"]) }
+                    PillButton(title: "📳 PING PIXEL") { pixelBt.sendCommand(["cmd": "RING"]) }
+                }
+                if !pixelBt.lastClipboard.isEmpty {
+                    Text("LAST PULLED: \(pixelBt.lastClipboard)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(AayushTheme.green)
+                }
+                Text(pixelBt.logs.joined(separator: "\n"))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(AayushTheme.textSec)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AayushTheme.obsidian)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(AayushTheme.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
             }
         }
     }

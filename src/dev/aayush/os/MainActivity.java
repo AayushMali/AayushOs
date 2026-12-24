@@ -172,6 +172,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(root);
+        BluetoothBridgeServer.getInstance(this).start();
 
         if (getIntent() != null && getIntent().getBooleanExtra("reconnect", false)) {
             MacCompanion.setManuallyDisconnected(this, false);
@@ -556,6 +557,7 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == BoatFlashDeckView.REQ_BLE_PERMS && boatFlashDeck != null) {
             boatFlashDeck.onPermissionsResult(this);
+            BluetoothBridgeServer.getInstance(this).start();
         }
     }
 

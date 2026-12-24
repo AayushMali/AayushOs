@@ -14,7 +14,7 @@ swiftc -O BoatFlashMac.swift -framework CoreBluetooth -framework AppKit -framewo
 cp "$RES/BoatFlashMac" ./BoatFlashMac
 
 echo "Compiling AayushOS.app..."
-swiftc -O -parse-as-library AayushOSApp.swift -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers -o "$MACOS/AayushOS"
+swiftc -O -parse-as-library AayushOSApp.swift -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers -framework IOBluetooth -o "$MACOS/AayushOS"
 
 cp ../res/raw/*.bin "$RES/"
 
