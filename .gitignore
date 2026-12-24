@@ -14,6 +14,7 @@ bin/
 
 # Compiled macOS & Python Binaries
 mac-companion/AayushOSMenuBar
+mac-companion/BoatFlashMac
 mac-companion/__pycache__/
 __pycache__/
 *.pyc

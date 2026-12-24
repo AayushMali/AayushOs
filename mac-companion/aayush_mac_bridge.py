@@ -1174,6 +1174,90 @@ def push_to_pixel_direct(endpoint, payload_dict):
 # MAC DESKTOP COMPANION WEB DASHBOARD (SERVED ON http://127.0.0.1:8181/)
 # =============================================================================
 
+# =============================================================================
+# BOAT WATCH FLASH (K6 BLE VIA NATIVE BoatFlashMac HELPER)
+# =============================================================================
+
+BOAT_FLASH_BIN = Path(__file__).resolve().parent / "BoatFlashMac"
+RES_RAW_DIR = Path(__file__).resolve().parent.parent / "res" / "raw"
+
+WATCH_STATE = {
+    "busy": False,
+    "status": "IDLE",
+    "progress": 0,
+    "sent": 0,
+    "total": 0,
+    "stats": {"battery": -1, "firmware": "--", "slot": -1, "crc": "--", "mtu": 0},
+    "last_log": "Ready (wake watch & ensure phone boAt app is closed).",
+}
+
+
+def run_watch_cli_async(cli_args, label):
+    def _worker():
+        if not BOAT_FLASH_BIN.exists():
+            with STATE_LOCK:
+                WATCH_STATE["busy"] = False
+                WATCH_STATE["status"] = "HELPER MISSING"
+                WATCH_STATE["last_log"] = f"Missing binary: {BOAT_FLASH_BIN}"
+            return
+        with STATE_LOCK:
+            WATCH_STATE["busy"] = True
+            WATCH_STATE["status"] = label
+            WATCH_STATE["progress"] = 0
+            WATCH_STATE["last_log"] = f"Running: {label}..."
+        try:
+            proc = subprocess.Popen(
+                [str(BOAT_FLASH_BIN)] + cli_args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            last_obj = None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    last_obj = obj
+                    with STATE_LOCK:
+                        if "progress" in obj:
+                            WATCH_STATE["progress"] = int(obj["progress"])
+                            WATCH_STATE["sent"] = int(obj.get("sent", 0))
+                            WATCH_STATE["total"] = int(obj.get("total", 0))
+                            WATCH_STATE["status"] = f"FLASHING {WATCH_STATE['progress']}%"
+                        if obj.get("ok") and ("battery" in obj or "firmware" in obj):
+                            WATCH_STATE["stats"] = {
+                                "battery": obj.get("battery", -1),
+                                "firmware": obj.get("firmware", "--"),
+                                "slot": obj.get("slot", -1),
+                                "crc": obj.get("crc", "--"),
+                                "mtu": obj.get("mtu", 0),
+                            }
+                        if not obj.get("ok", True):
+                            WATCH_STATE["last_log"] = f"Error: {obj.get('error', 'unknown')}"
+                except Exception:
+                    with STATE_LOCK:
+                        WATCH_STATE["last_log"] = line
+            proc.wait(timeout=30)
+            with STATE_LOCK:
+                if last_obj and last_obj.get("ok"):
+                    WATCH_STATE["status"] = "DONE"
+                    WATCH_STATE["last_log"] = f"Completed: {label}"
+                elif WATCH_STATE["status"] == label or WATCH_STATE["status"].startswith("FLASHING"):
+                    WATCH_STATE["status"] = "ERROR"
+        except Exception as e:
+            with STATE_LOCK:
+                WATCH_STATE["status"] = "ERROR"
+                WATCH_STATE["last_log"] = str(e)
+        finally:
+            with STATE_LOCK:
+                WATCH_STATE["busy"] = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1288,6 +1372,39 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="sec-title" style="margin-top:14px;">TRANSFER & OUTBOX HISTORY (~/Downloads/PixelDrop)</div>
     <pre id="transferBox" style="color:var(--green)">Loading...</pre>
   </div>
+
+  <div class="card papaya">
+    <div class="sec-title">⌚ BOAT WATCH FLASH // K6 BLE CONTROLLER (ZERO BOAT APP)</div>
+    <pre id="watchStatsBox">Probing watch state...</pre>
+    <div class="btn-row">
+      <button class="primary" onclick="watchAction('STATS')">📡 READ STATS</button>
+      <button onclick="watchAction('SYNC_24H')">🕒 SYNC 24H</button>
+      <button onclick="watchAction('SYNC_12H')">🕒 SYNC 12H</button>
+      <button onclick="watchAction('BUZZ')">📳 FIND WATCH (3×)</button>
+    </div>
+    <div class="btn-row">
+      <button onclick="watchAction('SLOT', 0)">SLOT 0</button>
+      <button onclick="watchAction('SLOT', 1)">SLOT 1</button>
+      <button onclick="watchAction('SLOT', 2)">SLOT 2</button>
+      <button onclick="watchAction('SLOT', 3)">SLOT 3</button>
+      <button onclick="watchAction('SLOT', 4)">SLOT 4</button>
+      <button onclick="watchAction('SLOT', 5)">SLOT 5</button>
+      <button class="primary" onclick="watchAction('SLOT', 7)">SLOT 7 (CUSTOM)</button>
+    </div>
+    <div class="btn-row">
+      <button class="primary" onclick="watchAction('PRESET', 'spider_flagship_v4.bin')">🕷️ FLAGSHIP v4</button>
+      <button onclick="watchAction('PRESET', 'spider_flagship_v3.bin')">🕸️ FLAGSHIP v3</button>
+      <button onclick="watchAction('PRESET', 'spider_all_in_one_hud.bin')">⚡ ALL-IN-ONE HUD</button>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:10px;align-items:center;">
+      <select id="watchClockPos"><option value="lower">Clock: Lower</option><option value="upper">Clock: Upper</option><option value="top">Clock: Top</option></select>
+      <select id="watchClockColor"><option value="FFFFFF">White</option><option value="FF8000">Papaya #81</option><option value="EB2032">Spider Red</option><option value="00E5FF">Cyan</option></select>
+    </div>
+    <div class="btn-row" style="align-items:center;">
+      <input type="file" id="watchFileInput" accept="image/*,.bin" style="flex:1;margin-top:0;"/>
+      <button class="primary" onclick="watchUploadFlash()">⚡ FLASH FILE</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -1324,6 +1441,29 @@ async function pushClipToPixel() {
   const txt = document.getElementById('clipBox').value;
   const r = await apiPost('/clipboard/push-to-pixel', {text: txt});
   alert(r.output || (r.ok ? 'Pushed to Pixel 7!' : 'Failed'));
+}
+async function watchAction(action, value) {
+  await apiPost('/watch/action', {action: action, value: value});
+}
+async function watchUploadFlash() {
+  const inp = document.getElementById('watchFileInput');
+  if (!inp.files || !inp.files.length) { alert('Choose an image or .bin file first.'); return; }
+  const f = inp.files[0];
+  const pos = document.getElementById('watchClockPos').value;
+  const col = document.getElementById('watchClockColor').value;
+  const r = await fetch('/watch/flash_upload', {
+    method: 'POST',
+    headers: {
+      'X-Aayush-Token': BRIDGE_TOKEN,
+      'X-Filename': encodeURIComponent(f.name),
+      'X-Clock-Pos': pos,
+      'X-Clock-Color': col
+    },
+    body: f
+  });
+  const j = await r.json();
+  if (!j.ok) alert(j.error || 'Upload failed');
+  refreshAll();
 }
 async function pullMacClip() {
   const j = await apiGet('/clipboard');
@@ -1389,6 +1529,15 @@ async function refreshAll() {
     const outbox = (fRes.files || []).slice(0, 5).map(f => `• ${f.name} (${(f.size/1024).toFixed(1)} KB)`).join('\\n');
     document.getElementById('transferBox').textContent =
       `FILES IN ~/Downloads/PixelDrop:\\n${outbox || '(empty)'}\\n\\nRECENT TRANSFERS:\\n${hist || '(none)'}`;
+
+    const wRes = await apiGet('/watch/status');
+    const st = wRes.stats || {};
+    const bat = st.battery >= 0 ? `${st.battery}%` : '--%';
+    const slot = st.slot >= 0 ? st.slot : '--';
+    document.getElementById('watchStatsBox').textContent =
+      `STATE: ${wRes.status} (${wRes.progress || 0}%)\\n` +
+      `BATTERY: ${bat} • FW: ${st.firmware || '--'} • SLOT: ${slot} • CRC: ${st.crc || '--'} • MTU: ${st.mtu || '--'}\\n` +
+      `${wRes.last_log || ''}`;
   } catch (e) {}
 }
 setInterval(refreshAll, 2000);
@@ -1673,6 +1822,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 hist = list(TRANSFER_HISTORY[:15])
             self._send_json(200, {"ok": True, "files": unique_files[:25], "history": hist})
 
+        elif path == "/watch/status":
+            with STATE_LOCK:
+                self._send_json(200, {"ok": True, **WATCH_STATE})
+
         elif path == "/file/download":
             fname = os.path.basename(qs.get("name", [""])[0])
             target = OUTBOX_DIR / fname
@@ -1710,6 +1863,29 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         global OTP_SEQ
         if not self._check_access(require_token=True):
+            return
+
+        # Watch Photo / .bin Upload & Flash (Mac Dashboard -> FLASH Watch)
+        if self.path == "/watch/flash_upload":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw_name = urllib.parse.unquote(self.headers.get("X-Filename", "watchface.bin"))
+                ext = os.path.splitext(os.path.basename(raw_name))[1].lower() or ".bin"
+                tmp_path = Path(f"/tmp/aayush_watch_upload{ext}")
+                with open(tmp_path, "wb") as fp:
+                    remaining = length
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        fp.write(chunk)
+                        remaining -= len(chunk)
+                pos = self.headers.get("X-Clock-Pos", "lower")
+                col = self.headers.get("X-Clock-Color", "FFFFFF")
+                run_watch_cli_async(["flash", str(tmp_path), "--pos", pos, "--color", col], f"FLASH {raw_name}")
+                self._send_json(200, {"ok": True, "started": True})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
             return
 
         # Binary Streaming File Upload (Phase 7: Pixel -> Mac)
@@ -2276,6 +2452,37 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     self._send_json(500, {"ok": False, "error": str(e)})
             else:
                 self._send_json(400, {"ok": False, "error": f"Invalid action: {action}"})
+        elif self.path == "/watch/action":
+            action = data.get("action", "").upper()
+            val = data.get("value")
+            if WATCH_STATE.get("busy"):
+                self._send_json(409, {"ok": False, "error": "Watch BLE operation already in progress"})
+                return
+            if action == "STATS":
+                run_watch_cli_async(["stats"], "READING STATS")
+                self._send_json(200, {"ok": True})
+            elif action == "SYNC_24H":
+                run_watch_cli_async(["sync-time"], "SYNC TIME (24H)")
+                self._send_json(200, {"ok": True})
+            elif action == "SYNC_12H":
+                run_watch_cli_async(["sync-time", "--12h"], "SYNC TIME (12H)")
+                self._send_json(200, {"ok": True})
+            elif action == "BUZZ":
+                run_watch_cli_async(["buzz", "3"], "FIND WATCH (3x BUZZ)")
+                self._send_json(200, {"ok": True})
+            elif action == "SLOT":
+                run_watch_cli_async(["slot", str(int(val))], f"SWITCH SLOT {val}")
+                self._send_json(200, {"ok": True})
+            elif action == "PRESET":
+                fname = os.path.basename(str(val or ""))
+                p = RES_RAW_DIR / fname
+                if not p.exists():
+                    self._send_json(404, {"ok": False, "error": f"Preset not found: {fname}"})
+                    return
+                run_watch_cli_async(["flash", str(p)], f"FLASH {fname}")
+                self._send_json(200, {"ok": True})
+            else:
+                self._send_json(400, {"ok": False, "error": f"Unknown watch action: {action}"})
         else:
             self._send_json(404, {"ok": False, "error": "Not found"})
 
