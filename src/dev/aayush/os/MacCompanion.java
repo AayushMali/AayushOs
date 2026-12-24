@@ -501,6 +501,9 @@ public final class MacCompanion {
 
     public static String classifyHostTransport(String hostIp) {
         if (TextUtils.isEmpty(hostIp)) return "OFFLINE";
+        if ("127.0.0.1".equals(hostIp)) {
+            return "USB TUNNEL";
+        }
         if (HardwareMonitor.isTailscaleIpv4(hostIp) || hostIp.toLowerCase(Locale.US).startsWith("fd7a:115c:a1e0:")) {
             return "TAILSCALE VPN";
         }
@@ -546,6 +549,9 @@ public final class MacCompanion {
             // 4. Signed UDP Subnet Broadcast discovery (:8182)
             List<String> candidateHosts = new ArrayList<>();
             candidateHosts.add(primaryHost);
+            if (!candidateHosts.contains("127.0.0.1")) {
+                candidateHosts.add("127.0.0.1");
+            }
             String tsHost = getMacTailscaleHost(ctx);
             if (!TextUtils.isEmpty(tsHost) && !candidateHosts.contains(tsHost)) {
                 candidateHosts.add(tsHost);

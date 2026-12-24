@@ -1143,6 +1143,8 @@ def push_to_pixel_direct(endpoint, payload_dict):
     ts_px = ts_info.get("pixel_ip") or PIXEL_TAILSCALE_IP
     if ts_px and ts_px not in candidates:
         candidates.append(ts_px)
+    if "127.0.0.1" not in candidates:
+        candidates.append("127.0.0.1")
 
     body = json.dumps(send_dict).encode("utf-8")
     ts_hdr = str(int(time.time()))
