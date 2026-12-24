@@ -17,7 +17,7 @@ import java.util.ArrayList;
 
 /**
  * AirDrop-style Android Share Sheet receiver ("⚡ Send to Mac").
- * Accepts single or multiple files (*/*) from any app and streams them to Mac ~/Downloads/PixelDrop.
+ * Accepts single or multiple files (any MIME type) from any app and streams them to Mac ~/Downloads/PixelDrop.
  */
 public class ShareToMacActivity extends Activity {
 
@@ -116,7 +116,7 @@ public class ShareToMacActivity extends Activity {
         return new String[]{
                 "127.0.0.1", // Instant USB ADB reverse tunnel
                 MacCompanion.getMacHost(this),
-                MacCompanion.getTailscaleIp(this)
+                MacCompanion.getMacTailscaleHost(this)
         };
     }
 
